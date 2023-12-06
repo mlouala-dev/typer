@@ -1470,8 +1470,10 @@ class LocalSettings(_Settings):
                 """
                 :rtype: Jumper.Hadith
                 """
+                # print('jumping in baab...', hid)
                 for hadith in self.ahadith:
                     if hadith.sub_id == hid:
+                        # print('HADITH', hadith)
                         return hadith
                 else:
                     raise KeyError
@@ -1610,6 +1612,9 @@ class LocalSettings(_Settings):
             if cmd.endswith(':'):
                 cmd += '1'
 
+            if cmd.startswith('@'):
+                return self.getHadith(int(cmd[1:]))
+
             exploded_command = cmd.split(':')
 
             if len(exploded_command) == 3:
@@ -1641,7 +1646,7 @@ class LocalSettings(_Settings):
         def getTextResult(self, cmd=''):
             try:
                 result = self._query(cmd)
-            except KeyError:
+            except (KeyError, ValueError):
                 return ''
 
             if isinstance(result, LocalSettings.BookMap.Kitab):
@@ -1906,6 +1911,7 @@ class LocalSettings(_Settings):
                             kitab.abwab.append(bab)
 
                 for hid, subid, kitab, bab, hadith, grade in self.cursor.execute('SELECT * FROM bm_ahadith').fetchall():
+                    # print(hid, subid, kitab, bab)
                     hadith = LocalSettings.BookMap.Hadith(
                         hid=hid,
                         sub_id=subid,

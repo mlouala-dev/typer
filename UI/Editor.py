@@ -568,9 +568,9 @@ class Typer(QTextEdit):
             hard_split = hard_split[0].lower() + hard_split[1:]
             words = T.Regex.Predikt_soft_split.split(hard_split)
             words_tuple = (('', '',) + tuple(words))[-3:]
+            words_tuple = tuple([f[1] for f in filter(lambda i: not T.Regex.Predikt_ignore_token.match(''.join(words_tuple[i[0]:])), enumerate(words_tuple))])
             tail, word = words_tuple[:-1] + ('', '',), words_tuple[-1]
 
-            assert (not T.Regex.Predikt_ignore_token.match(''.join(tail + (word,))))
             candidate = S.GLOBAL.CORPUS.predict(*tail[:2], word, not len(self.word))
 
         except (AssertionError, IndexError):
@@ -578,6 +578,7 @@ class Typer(QTextEdit):
 
         if word in self.prophet_match:
             candidate = f'{word} ﷺ'
+            
         elif word in self.Allah_match:
             candidate = f'{word} ﷻ'
 

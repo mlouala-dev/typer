@@ -733,13 +733,13 @@ class BreadCrumbs(QWidget):
             except KeyError:
                 bab = ''
 
-            if len(p.hids):
+            try:
                 h = S.LOCAL.BOOKMAP.getHadithByPage(page)[0]
                 hadith = h.content
                 hadith_num = h.sub_id
                 if len(hadith) > 30:
                     hadith = f'{hadith[:30]} (...)'
-            else:
+            except:
                 hadith = ''
                 hadith_num = -1
 

@@ -176,6 +176,7 @@ class HtmlModelItem(QStyledItemDelegate):
         painter.translate(-option.rect.topLeft())
         painter.save()
 
+
 class LineLayout(QHBoxLayout):
     """
     This simple layout will automatically returns a QHBoxLayout filled with the given widgets

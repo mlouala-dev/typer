@@ -36,8 +36,8 @@ class Regex:
     proper_nouns = re.compile('^[{}]'.format(uppercases))
     bad_uppercase = re.compile('^.+[{}]'.format(uppercases))
 
-    soft_break_characters = r''',;[\]*/+@<=>^_{|}°~'''
-    hard_break_characters = r'''￼().!?"«»:…۞'''
+    soft_break_characters = r''',;[\]*،/+@<=>^_{|}°~'''
+    hard_break_characters = r'''￼().!?؛؟"«»:…۞'''
 
     extra_characters = r'''\-–'’`ʽ''' + soft_break_characters + hard_break_characters
     alpha_characters = r'''A-Za-zÀ-ÿ'''
@@ -234,7 +234,7 @@ class HtmlOperator(HTMLParser):
 
         @property
         def content(self):
-            print(len(self._content))
+            # print(len(self._content))
             return '\n'.join(map(str, self._content))
 
         def raw_content(self):
@@ -292,7 +292,7 @@ class HtmlOperator(HTMLParser):
         super().feed(data)
 
     def handle_starttag(self, tag, attrs):
-        print(tag)
+        # print(tag)
         if tag == 'p':
             self.counter += 1
             p = self.P(self.counter)

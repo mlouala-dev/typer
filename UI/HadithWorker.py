@@ -282,7 +282,7 @@ class HadithSearch(QWidget):
         hadith = self.hadiths[hid]
 
         self.result_click.emit(hadith.toPlainText())
-        self.close()
+        # self.close()
 
     def refresh(self, books: dict, entities: dict, hadiths: list):
         self.books.update(books)
