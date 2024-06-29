@@ -4,14 +4,13 @@ the main tool function defining core functions used in the whole script
 and reference variables
 and the logging system
 """
-import sys
 import time as tm
 import os
 import logging
 import traceback
 import pyaudio
+import socket
 from sys import argv
-from os import listdir
 from os.path import dirname, join, splitext
 from pathlib import Path
 from functools import wraps
@@ -22,7 +21,7 @@ from PyQt6.QtSql import QSqlDatabase
 
 # The application's core settings
 __app__ = 'Typer'  # name
-__ver__ = 2.0  # version
+__ver__ = 2.5  # version
 __ext__ = '786'  # extension
 __debug_level__ = logging.ERROR
 
@@ -247,6 +246,16 @@ def get_audio_inputs():
     } for d in filtered_devices}
 
 
+def is_host_reachable(ip: str, port=80):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.connect((ip, int(port)))
+        s.shutdown(2)
+        return True
+    except:
+        return False
+
+
 audio_input_devices = get_audio_inputs()
 audio_input_devices_names = list(audio_input_devices.keys())
 
@@ -279,7 +288,8 @@ class Shortcut(QAction):
         self.setText(self.hint)
         self.setObjectName(self.name)
 
-        self.setIcon(icon(self.icon_name))
+        self.setIcon(QIcon(pixmap(f'icons:{self.icon_name}', 20)))
+
 
         self.setEnabled(self.default_state)
 
@@ -294,40 +304,41 @@ class Shortcut_Bank(dict):
 
 
 SHORTCUT = Shortcut_Bank()
-SHORTCUT.add(shortcut='Ctrl+N', name='new', hint='New project...', icon_name='Page')
-SHORTCUT.add(shortcut='Ctrl+O', name='open', hint='Open project...', icon_name='Open-Folder')
-SHORTCUT.add(shortcut='Ctrl+S', name='save', hint='Save project...', icon_name='Page-Save', default_state=False)
-SHORTCUT.add(shortcut='Ctrl+Shift+S', name='saveas', hint='Save as project...', icon_name='Save-As',
+SHORTCUT.add(shortcut='Ctrl+N', name='new', hint='New project...', icon_name='New-File--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+O', name='open', hint='Open project...', icon_name='Download-File--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+S', name='save', hint='Save project...', icon_name='Floppy-Disk--Streamline-Core', default_state=False)
+SHORTCUT.add(shortcut='Ctrl+Shift+S', name='saveas', hint='Save as project...', icon_name='Hard-Drive-1--Streamline-Core',
              default_state=False)
-SHORTCUT.add(shortcut='Ctrl+R', name='ref', hint='Load reference...', icon_name='Book-Link')
-SHORTCUT.add(shortcut='Ctrl+Shift+D', name='digest', hint="Learn file's words...", icon_name='Agp')
-SHORTCUT.add(shortcut='Ctrl+F', name='find', hint='Search...', icon_name='Search-Plus')
-SHORTCUT.add(shortcut='Alt+E', name='navigator', hint='Open Navigator...', icon_name='List')
-SHORTCUT.add(shortcut='Alt+A', name='listen', hint='Start Listening...', icon_name='Microphone')
-SHORTCUT.add(shortcut='Alt+Z', name='note', hint='Insert Note...', icon_name='Note-Add')
-SHORTCUT.add(shortcut='Alt+V', name='pdf', hint="Export to PDF...", icon_name="File-Extension-Pdf")
-SHORTCUT.add(shortcut='Alt+V', name='html', hint="Export to HTML...", icon_name="File-Extension-Html")
-SHORTCUT.add(shortcut='F2', name='viewer', hint="Display viewer...", icon_name="Book-Picture", default_state=False)
-SHORTCUT.add(shortcut='F3', name='settings', hint="Settings...", icon_name="Setting-Tools")
-SHORTCUT.add(shortcut='F4', name='lexicon', hint="Lane's Lexicon", icon_name="Application-View-Columns")
-SHORTCUT.add(shortcut='F6', name='bookmark', hint="Summary panel...", icon_name="Application-Side-List")
+SHORTCUT.add(shortcut='Ctrl+R', name='ref', hint='Load reference...', icon_name='File-Add-Alternate--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+T', name='tahsin', hint="Open Tahsin", icon_name='Ai-Edit-Spark--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+Shift+T', name='refresh_tahsin', hint="Refresh Tahsin", icon_name='Ai-Redo-Spark--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+F', name='find', hint='Search...', icon_name='Magnifying-Glass--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+E', name='navigator', hint='Open Navigator...', icon_name='Hand-Held--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+A', name='listen', hint='Start Listening...', icon_name='Voice-Mail--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+Z', name='note', hint='Insert Note...', icon_name='Receipt-Add--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+V', name='pdf', hint="Export to PDF...", icon_name="Convert-Pdf-2--Streamline-Core")
+SHORTCUT.add(shortcut='Alt+V', name='html', hint="Export to HTML...", icon_name="File-Code-1--Streamline-Core")
+SHORTCUT.add(shortcut='F2', name='viewer', hint="Display viewer...", icon_name="Orientation-Portrait--Streamline-Core", default_state=False)
+SHORTCUT.add(shortcut='F3', name='settings', hint="Settings...", icon_name="Vertical-Slider-Square--Streamline-Core")
+SHORTCUT.add(shortcut='F4', name='lexicon', hint="Lane's Lexicon", icon_name="Dictionary-Language-Book--Streamline-Core")
+SHORTCUT.add(shortcut='F6', name='bookmark', hint="Summary panel...", icon_name="Task-List--Streamline-Core")
 
-SHORTCUT.add(shortcut='Ctrl+Alt+C', name='quran_search', hint='Search in Quran...', icon_name='Book')
-SHORTCUT.add(shortcut='Alt+C', name='quran_insert', hint='Insert from / Jump to Quran...', icon_name='Book-Go')
-SHORTCUT.add(shortcut='Ctrl+Alt+S', name='book_search', hint='Search in Source...', icon_name='Book-Spelling')
-SHORTCUT.add(shortcut='Alt+S', name='book_jumper', hint='Insert from / Jump to Source', icon_name='Book-Spelling')
-SHORTCUT.add(shortcut='F5', name='hadith_search', hint='Search in hadith database...', icon_name='Book-Keeping')
+SHORTCUT.add(shortcut='Ctrl+Alt+C', name='quran_search', hint='Search in Quran...', icon_name='Definition-Search-Book--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+C', name='quran_insert', hint='Insert from / Jump to Quran...', icon_name='Script-2--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+Alt+S', name='book_search', hint='Search in Source...', icon_name='Multiple-File-2--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+S', name='book_jumper', hint='Insert from / Jump to Source', icon_name='Tag--Streamline-Core')
+SHORTCUT.add(shortcut='F5', name='hadith_search', hint='Search in hadith database...', icon_name='Manual-Book--Streamline-Core')
 
 SHORTCUT.add(shortcut='Ctrl+Shift+B', name='bold', hint='bold', icon_name="Text-Bold")
 SHORTCUT.add(shortcut='Ctrl+Shift+I', name='italic', hint='italic', icon_name="Text-Italic")
 SHORTCUT.add(shortcut='Ctrl+Shift+U', name='underline', hint='underline', icon_name="Text-Underline")
-SHORTCUT.add(shortcut='Ctrl+Shift+1', name='h1', hint='h1', icon_name="Text-Heading-1")
-SHORTCUT.add(shortcut='Ctrl+Shift+2', name='h2', hint='h2', icon_name="Text-Heading-2")
-SHORTCUT.add(shortcut='Ctrl+Shift+3', name='h3', hint='h3', icon_name="Text-Heading-3")
+SHORTCUT.add(shortcut='Ctrl+Shift+1', name='h1', hint='h1', icon_name="Heading-1-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+2', name='h2', hint='h2', icon_name="Heading-2-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+3', name='h3', hint='h3', icon_name="Heading-3-Paragraph-Styles-Heading--Streamline-Core")
 SHORTCUT.add(shortcut='Ctrl+Shift+4', name='h4', hint='h4', icon_name="Text-Heading-4")
-SHORTCUT.add(shortcut='Ctrl+Shift+L', name='aleft', hint='aleft', icon_name="Text-Align-Left")
-SHORTCUT.add(shortcut='', name='acenter', hint='acenter', icon_name="Text-Align-Center")
-SHORTCUT.add(shortcut='Ctrl+Shift+R', name='aright', hint='aright', icon_name="Text-Align-Right")
+SHORTCUT.add(shortcut='Ctrl+Shift+L', name='aleft', hint='aleft', icon_name="Align-Left--Streamline-Core")
+SHORTCUT.add(shortcut='', name='acenter', hint='acenter', icon_name="Align-Center--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+R', name='aright', hint='aright', icon_name="Align-Right--Streamline-Core")
 SHORTCUT.add(shortcut='Ctrl+Shift+J', name='ajustify', hint='ajustify', icon_name="Text-Align-Justify")
 
 # LOGGING ROUTINES

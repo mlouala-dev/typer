@@ -576,9 +576,9 @@ class GlobalSettings(_Settings):
                 return math.log10(a) / math.log10(b)
 
             def run(self):
-                if not GLOBAL.check_grammar or not GLOBAL.CORPUS.grammar_loaded:
-                    self.done(self.name)
-                    return
+                # if not GLOBAL.check_grammar or not GLOBAL.CORPUS.grammar_loaded:
+                self.done(self.name)
+                return
 
                 recorded = {}
                 solutions = {}
@@ -842,7 +842,8 @@ class GlobalSettings(_Settings):
 
             con.close()
 
-            self.grammar = np.zeros(shape=(self.size, self.size, self.size, self.size), dtype=np.int32)
+            # self.grammar = np.zeros(shape=(self.size, self.size, self.size, self.size), dtype=np.int32)
+            self.grammar = None
 
             self.predict_ancestors = {}
             self.predict_after = {}
@@ -910,15 +911,15 @@ class GlobalSettings(_Settings):
                 priority=5
             )
 
-            POOL.start(
-                self.Loader.Grammar(
-                    semaphore,
-                    self.db_path,
-                    self.grammar,
-                    self.get_grammar_data
-                ),
-                priority=5
-            )
+            # POOL.start(
+            #     self.Loader.Grammar(
+            #         semaphore,
+            #         self.db_path,
+            #         self.grammar,
+            #         self.get_grammar_data
+            #     ),
+            #     priority=5
+            # )
 
             POOL.start(
                 self.Loader.PrediktAncestor(
@@ -948,13 +949,14 @@ class GlobalSettings(_Settings):
                 pass
 
         def upvote_grammar(self, x1, x2, y, z):
-            self.grammar[x1, x2, y, z] += np.amax(self.grammar[x1, x2, :, z])
-            connector = sqlite3.connect(self.db_path)
-            cursor = connector.cursor()
-            cursor.execute('UPDATE grammar SET w=? WHERE x1=? AND x2=? AND y=? AND z=?',
-                           (int(self.grammar[x1, x2, y, z]), x1, x2, y, z))
-            connector.commit()
-            connector.close()
+            return
+            # self.grammar[x1, x2, y, z] += np.amax(self.grammar[x1, x2, :, z])
+            # connector = sqlite3.connect(self.db_path)
+            # cursor = connector.cursor()
+            # cursor.execute('UPDATE grammar SET w=? WHERE x1=? AND x2=? AND y=? AND z=?',
+            #                (int(self.grammar[x1, x2, y, z]), x1, x2, y, z))
+            # connector.commit()
+            # connector.close()
 
         @staticmethod
         def renote(n):
@@ -1136,7 +1138,10 @@ class GlobalSettings(_Settings):
         'arabic_font_family': 'Arial',
         'latin_font_family': 'Arial',
         'font_size': 14,
-        'check_grammar': True
+        'check_grammar': True,
+        'tahsin_host': '127.0.0.1',
+        'tahsin_port': 9998,
+        'check_fast_typing': True
     }
 
     step = pyqtSignal(int, str)
@@ -1172,6 +1177,10 @@ class GlobalSettings(_Settings):
         self.font_size = self.defaults['font_size']
 
         self.check_grammar = self.defaults['check_grammar']
+        self.check_fast_typing = self.defaults['check_fast_typing']
+
+        self.tahsin_host = self.defaults['tahsin_host']
+        self.tahsin_port = self.defaults['tahsin_port']
 
         self.AUDIOMAP = Audio.AudioMap
 
@@ -1237,6 +1246,10 @@ class GlobalSettings(_Settings):
 
         self.CORPUS.init()
         self.check_grammar = bool(settings['check_grammar'])
+        self.check_fast_typing = bool(settings['check_fast_typing'])
+
+        self.tahsin_host = settings['tahsin_host']
+        self.tahsin_port = int(settings['tahsin_port'])
 
         self.loaded.emit()
 

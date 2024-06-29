@@ -12,7 +12,7 @@ from PyQt6.QtCore import *
 
 from UI import QuranWorker, Editor
 from UI.HadithWorker import HadithSearch
-from UI.Dialogs import Settings, Navigator, GlobalSearch, Exporter, Jumper, LexiconView
+from UI.Dialogs import Settings, Navigator, GlobalSearch, Exporter, Jumper, LexiconView, TahsinDialog
 from UI.Components import StatusBar, Summary, MainToolbar, SplashScreen, TextToolbar, TopicsBar, BreadCrumbs
 
 from tools import G, PDF, Audio, S, T
@@ -48,15 +48,17 @@ class TyperWIN(QMainWindow):
     modified = set()    # a list of all the modified page
 
     def __init__(self):
-        super(TyperWIN, self).__init__()
+        super().__init__()
         _splash = SplashScreen(self, title=f'{self._variant} v{self._version}')
         _splash.show()
         _layout = QGridLayout(self)
         self.font_propagate = [_splash.propagateFont]
 
-        # self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.winId()
+
         self.setWindowIcon(QIcon("typer:ico.png"))
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, True)
+        # self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         _splash.progress(7, "Loading settings...")
         self._file = None
@@ -133,6 +135,10 @@ class TyperWIN(QMainWindow):
             self.jumper.propagateFont
         ])
 
+        self.tahsin = TahsinDialog(self)
+        G.SHORTCUT['tahsin'].register(self, self.openTahsin)
+        G.SHORTCUT['refresh_tahsin'].register(self, self.refreshTahsin)
+
         self.viewer_frame.hide()
         self.summary_view.hide()
 
@@ -142,7 +148,6 @@ class TyperWIN(QMainWindow):
         G.SHORTCUT['save'].register(self, self.saveProject)
         G.SHORTCUT['saveas'].register(self, self.saveAsProject)
         G.SHORTCUT['ref'].register(self, self.loadReferenceDialog)
-        G.SHORTCUT['digest'].register(self, self.digestText)
         G.SHORTCUT['listen'].register(self, self.recordAudio)
         G.SHORTCUT['note'].register(self, self.typer.insertNote)
         G.SHORTCUT['pdf'].register(self, self.exportPDFDialog)
@@ -200,6 +205,7 @@ class TyperWIN(QMainWindow):
         S.POOL.state.connect(self.statusbar.loadingState)
         S.LOCAL.pageChanged.connect(self.changePage)
         S.LOCAL.pageChanged.connect(self.viewer.load_page)
+        # S.LOCAL.pageChanged.connect(self.refreshTahsin)
         S.LOCAL.pageChanged.connect(lambda x: self.viewer_frame.setWindowTitle(f'Page {x}'))
 
         self.modified.clear()
@@ -239,6 +245,7 @@ class TyperWIN(QMainWindow):
         T.SPELL.build()
 
         self.typer.contentEdited.connect(self.setModified)
+        self.typer.document().blockCountChanged.connect(self.refreshTahsin)
         self.summary_view.clicked.connect(self.updateTextCursor)
 
         self.audio_recorder.audio_pike.connect(self.statusbar.record_volume.setValue)
@@ -263,13 +270,14 @@ class TyperWIN(QMainWindow):
         self.hadith_dialog.goto.connect(self.goTo)
         self.hadith_dialog.result_click.connect(self.typer.insertHtml)
 
+        self.tahsin.blockUpdated.connect(self.typer.alter)
         self.typer.contentChanged.connect(partial(self.summary_view.build, self.typer.document()))
         self.typer.contentChanged.connect(self.summary_view.updateSummaryHighLight)
         self.typer.cursorPositionChanged.connect(self.summary_view.updateSummaryHighLight)
 
         self.setWindowTitle(f'{self._title} v{G.__ver__}')
 
-        super(TyperWIN, self).show()
+        self.show()
         self.typer.setFocus()
 
         S.POOL.start(S.GLOBAL.AUDIOMAP)
@@ -819,57 +827,18 @@ class TyperWIN(QMainWindow):
         else:
             return 'Untitled'
 
-    def digestText(self):
-        """
-        raise a dialog to browse to a reference file to learn words
-        """
-        dialog = QFileDialog(None, 'Digest a text', S.GLOBAL.default_path)
+    def openTahsin(self):
+        self.saveCurrentPage()
 
-        # we define some defaults settings used by all our file dialogs
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setDefaultSuffix(G.__ext__)
-        dialog.setNameFilter(f"Digestable Files (*.{G.__ext__} *.txt);;Typer Files (*.{G.__ext__});;Text Files (*.txt)")
-        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        self.tahsin.show()
+        self.refreshTahsin()
 
-        if dialog.exec():
-            filename = dialog.selectedFiles()
-            filename = filename[0]
-            self.updateStatus(0, 'Digesting')
-
-            if os.path.splitext(filename)[-1] == f'.{G.__ext__}':
-                import sqlite3
-
-                db = sqlite3.connect(filename)
-                cursor = db.cursor()
-                source_dict = S.LOCAL.Dict(db, cursor)
-
-                S.POOL.waitForDone()
-
-                worker = S.LOCAL.DICT.Worker(
-                    source_dict.words,
-                    S.LOCAL.DICT.updateFromExisting,
-                    existing={
-                        'words': S.LOCAL.DICT.words,
-                        'hashes': S.LOCAL.DICT.hashes,
-                        'word_roots': S.LOCAL.DICT.word_roots,
-                        'word_wide_roots': S.LOCAL.DICT.word_wide_roots
-                    }
-                )
-
-                S.POOL.start(worker, uniq='digest')
-
-            else:
-                with open(filename, mode="r", encoding="utf-8") as f:
-                    content = []
-                    for line in f.readlines():
-                        if T.SPELL.block_check(line):
-                            content.append(line)
-
-                    # S.LOCAL.DICT.digest('\n'.join(content))
-
-            self.updateStatus(90, 'Saving')
-
-            self.updateStatus(100, 'Digested')
+    def refreshTahsin(self):
+        if self.tahsin.isVisible() and not self.tahsin.refreshing:
+            self.tahsin.refreshing = True
+            self.tahsin.doc = self.typer.document()
+            self.tahsin.refresh()
+            self.tahsin.refreshing = False
 
     # UI
 
@@ -1071,19 +1040,16 @@ class TyperWIN(QMainWindow):
         and receive some from the document editor
         ! Some of these shortcut are handled by the MainComponents.Toolbar widget
         """
-        super().keyPressEvent(e)
 
         # we get the status of Ctrl Alt or Shift, etc
         modifiers = QApplication.keyboardModifiers()
 
         # All the Control modifiers
-        if modifiers == Qt.KeyboardModifier.ControlModifier:
-            if e.key() == Qt.Key.Key_G:
-                self.goTo()
+        if modifiers == Qt.KeyboardModifier.ControlModifier and e.key() == Qt.Key.Key_G:
+            self.goTo()
 
-        elif modifiers == Qt.KeyboardModifier.AltModifier:
-            if e.key() == Qt.Key.Key_S:
-                self.jumper.show()
+        elif modifiers == Qt.KeyboardModifier.AltModifier and e.key() == Qt.Key.Key_S:
+            self.jumper.show()
 
         # Override the page_up and page_down to switch between project's pages
         elif e.key() == Qt.Key.Key_PageUp and S.LOCAL.BOOK:
@@ -1105,6 +1071,9 @@ class TyperWIN(QMainWindow):
                 target = min(self.viewer.current_page + 1, self.viewer.doc.page_count - 1)
 
             S.LOCAL.page = target
+
+        else:
+            super().keyPressEvent(e)
 
     def closeEvent(self, e: QCloseEvent) -> None:
         """
@@ -1160,6 +1129,7 @@ class TyperWIN(QMainWindow):
 class TApp(QApplication):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.setAttribute(Qt.ApplicationAttribute.AA_NativeWindows, True)
 
     # FOR DEEP TIMING DEBUGGING
     # t = QElapsedTimer()

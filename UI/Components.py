@@ -78,8 +78,7 @@ class Toolbar(QToolBar):
         super().__init__(parent)
 
         # basic ui settings
-        self.setContentsMargins(1, 1, 1, 1)
-        self.setFixedHeight(30)
+        self.setFixedHeight(35)
 
         # we'll store all buttons here for future access
         # here we stored the different buttons present in toolbar,
@@ -94,10 +93,9 @@ class Toolbar(QToolBar):
         :param tool: a list of buttons
         """
 
-        # looping through all left buttons
         b = QToolButton()
 
-        b.setFixedSize(self.height() - 2, self.height() - 2)
+        b.setFixedSize(self.height() - 5, self.height() - 5)
         b.setAutoRaise(True)
 
         b.setIcon(tool.icon())
@@ -122,15 +120,19 @@ class MainToolbar(Toolbar):
         self.insertButton(G.SHORTCUT['save'])
         self.insertButton(G.SHORTCUT['saveas'])
         self.addSeparator()
+        self.addSeparator()
         self.insertButton(G.SHORTCUT['ref'])
-        self.insertButton(G.SHORTCUT['digest'])
+        self.addSeparator()
         self.addSeparator()
         self.insertButton(G.SHORTCUT['pdf'])
         self.insertButton(G.SHORTCUT['html'])
         self.addSeparator()
+        self.addSeparator()
         self.insertButton(G.SHORTCUT['find'])
         self.insertButton(G.SHORTCUT['listen'])
         self.insertButton(G.SHORTCUT['note'])
+        self.insertButton(G.SHORTCUT['tahsin'])
+        self.addSeparator()
         self.addSeparator()
         self.insertButton(G.SHORTCUT['navigator'])
         self.insertButton(G.SHORTCUT['viewer'])
@@ -405,7 +407,7 @@ class StatusBar(QStatusBar):
         self.page_label.setVisible(False)
 
         self.connection_status_icon = QLabel(self)
-        self.connection_status_icon.setPixmap(G.pixmap("Link", size=21))
+        self.connection_status_icon.setPixmap(G.pixmap("icons:Link-Chain--Streamline-Core", size=12))
         self.connection_status = QLabel("Connected to...")
 
         self.record_status = QLabel("Recording (00:00) ...", parent=self)
@@ -433,7 +435,7 @@ class StatusBar(QStatusBar):
         self.processing_blink_state = True
         self.timer_id = 0
         self.processing_icon = QLabel(self)
-        self.processing_icon.setPixmap(G.pixmap(f"icons:Bullet-Black.png", size=19))
+        self.processing_icon.setPixmap(G.pixmap(f"icons:Threat-Document--Streamline-Core.png", size=10))
         self.processing_icon.setToolTipDuration(1000)
         self.processing_icon.hide()
         self.processing_progress = QProgressBar(self)
@@ -443,13 +445,13 @@ class StatusBar(QStatusBar):
         self.processing_progress.setMaximum(self.max_counter)
 
         self.not_saved_icon = QLabel(self)
-        self.not_saved_icon.setPixmap(G.pixmap("icons:Bullet-Red.png", size=21))
+        self.not_saved_icon.setPixmap(G.pixmap("icons:Warning-Triangle--Streamline-Core.png", size=12))
         self.not_saved_icon.hide()
         self.saving_icon = QLabel(self)
-        self.saving_icon.setPixmap(G.pixmap("icons:Bullet-Orange.png", size=21))
+        self.saving_icon.setPixmap(G.pixmap("icons:Arrow-Up-Dashed-Square--Streamline-Core.png", size=12))
         self.saving_icon.hide()
         self.saved_icon = QLabel(self)
-        self.saved_icon.setPixmap(G.pixmap("icons:Bullet-Green.png", size=21))
+        self.saved_icon.setPixmap(G.pixmap("icons:Check-Square--Streamline-Core.png", size=12))
 
         self.addPermanentWidget(self.processing_icon, 0)
         self.addPermanentWidget(self.processing_progress, 0)
@@ -510,7 +512,7 @@ class StatusBar(QStatusBar):
 
     def timerEvent(self, a0: QTimerEvent) -> None:
         self.processing_blink_state = not self.processing_blink_state
-        self.processing_icon.setPixmap(G.pixmap(f"icons:Bullet-Bl{'ack' if self.processing_blink_state else 'ue'}.png", size=19))
+        self.processing_icon.setPixmap(G.pixmap(f"icons:{'Arrow-Reload-Horizontal-1--Streamline-Core' if self.processing_blink_state else 'Arrow-Reload-Horizontal-2--Streamline-Core'}.png", size=10))
 
     def loadingState(self, state: int):
         if state <= 0:
@@ -698,7 +700,7 @@ class BreadCrumbs(QWidget):
             for kitab in S.LOCAL.BOOKMAP.kutub.values():
                 action = QAction(f'{kitab.id}.\u200e{kitab.name} ({int(kitab.page)})', menu)
                 if kitab.id == num:
-                    action.setIcon(G.icon('Accept'))
+                    action.setIcon(G.icon('Check-Square--Streamline-Core'))
                 action.triggered.connect(partial(goto, int(kitab.page) + 1))
                 menu.addAction(action)
 
@@ -707,7 +709,7 @@ class BreadCrumbs(QWidget):
             for bab in kitab.abwab:
                 action = QAction(f'{bab.id}.\u200e{bab.name} ({int(bab.page)})', menu)
                 if bab.id == num:
-                    action.setIcon(G.icon('Accept'))
+                    action.setIcon(G.icon('Check-Square--Streamline-Core'))
                 action.triggered.connect(partial(goto, int(bab.page) + 1))
                 menu.addAction(action)
 
@@ -768,7 +770,7 @@ class TopicsBar(QWidget):
         self.topic_edit.setFixedWidth(45)
         self.topic_edit.clicked.connect(self.topic_dialog.showTopics)
 
-        self.topics_settings = QPushButton(G.icon('Setting-Tools'), "")
+        self.topics_settings = QPushButton(G.icon('Tag--Streamline-Core'), "")
         self.topics_settings.setFixedWidth(45)
 
         topic_layout.addWidget(self.topic_overview, 0)
@@ -797,24 +799,3 @@ class TopicsBar(QWidget):
         # defining the current page
         self.current_page = page
 
-
-class AudioPlayer(QWidget):
-    def __init__(self):
-        layout = QHBoxLayout()
-
-        self.B_play = QPushButton(G.icon('Setting-Tools'), "")
-        self.B_play.setFixedWidth(30)
-        layout.addWidget(self.B_play)
-        self.W_timeline = QProgressBar()
-        self.timeline = QTimeLine()
-        self.timeline.setFrameRange(0, 100)
-        self.timeline.frameChanged.connect(self.W_timeline.setValue)
-        layout.addWidget(self.W_timeline)
-        self.WL_time = QLabel('10:15:20')
-        self.WL_time.setFixedWidth(100)
-        layout.addWidget(self.WL_time)
-        self.W_volume = QSlider(Qt.Orientation.Horizontal)
-        self.W_volume.setFixedWidth(100)
-        layout.addWidget(self.W_volume)
-
-        self.setLayout(layout)

@@ -111,7 +111,7 @@ class EntityFilter(QComboBox):
         self.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
 
         self.reset = QPushButton(self)
-        self.reset.setIcon(G.icon('Cross'))
+        self.reset.setIcon(G.icon('Arrow-Reload-Horizontal-1--Streamline-Core'))
         self.reset.setVisible(False)
         self.reset.clicked.connect(self.setCurrentIndex)
 

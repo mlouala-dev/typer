@@ -332,7 +332,6 @@ class HtmlOperator(HTMLParser):
     def handle_data(self, data):
         if self.wip_object:
             self.wip_object += data
-
     def build(self):
         return self.paragraphs[-4]
 

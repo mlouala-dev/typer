@@ -209,7 +209,7 @@ class ViewerFrame(QWidget):
         super(ViewerFrame, self).__init__()
         self.viewer = viewer
         self.viewer.documentLoaded.connect(self.forceResize)
-        self.setWindowIcon(G.icon('Book-Picture'))
+        self.setWindowIcon(G.icon('Orientation-Portrait--Streamline-Core'))
 
         viewer_frame_layout = QVBoxLayout(self)
         viewer_frame_layout.addWidget(viewer, stretch=1)

@@ -37,7 +37,7 @@ class QuranQuote(QDialog):
     def __init__(self, parent=None):
         super(QuranQuote, self).__init__(parent)
         self.setWindowTitle('Insert from / Jump to Quran')
-        self.setWindowIcon(G.icon('Book-Go'))
+        self.setWindowIcon(G.icon('Definition-Search-Book--Streamline-Core'))
 
         # some UI settings
         self.setFixedWidth(400)
@@ -281,7 +281,7 @@ class QuranSearch(QDialog):
     def __init__(self, parent=None):
         super(QuranSearch, self).__init__(parent)
         self.setWindowTitle('Search in Quran')
-        self.setWindowIcon(G.icon('Book'))
+        self.setWindowIcon(G.icon('Definition-Search-Book--Streamline-Core'))
 
         self._win = parent
 

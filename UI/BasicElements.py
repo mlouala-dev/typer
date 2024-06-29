@@ -31,6 +31,20 @@ def get_item_color(row: int, state) -> QColor:
     return bg
 
 
+def removeLayout(layout: QLayout):
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget():
+            widget = item.widget()
+            widget.hide()
+            widget.deleteLater()
+        elif item.layout():
+            layout = item.layout()
+            removeLayout(layout)
+
+    layout.deleteLater()
+
+
 class AyatModelItem(QStyledItemDelegate):
     """
     Custom itemDelegate for proper arabic text display and multiline

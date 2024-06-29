@@ -5,15 +5,18 @@ import html
 import sqlite3
 import win32api
 import time
+import requests
+import json
 from logging import CRITICAL, ERROR, WARNING, INFO, DEBUG, NOTSET
 from functools import partial
+from difflib import SequenceMatcher
 
 from PyQt6.QtCore import *
 from PyQt6.QtGui import *
 from PyQt6.QtWidgets import *
 
 from UI.BasicElements import LineLayout, ListWidget, HighlightModelItem, NumberModelItem, SearchField, \
-    MultiLineModelItem, ArabicField
+    MultiLineModelItem, ArabicField, removeLayout
 from tools import G, S, T
 from tools.PDF import PDF_Exporter
 
@@ -307,9 +310,9 @@ class GlobalSearch(QDialog):
         self.result_label = QLabel()
         widgets_layout.addWidget(self.result_label)
 
-        self.search_button = QPushButton(G.icon('Search-Plus'), " Search")
+        self.search_button = QPushButton(G.icon('Search-Visual--Streamline-Core'), " Search")
         self.search_button.clicked.connect(self.search)
-        self.replace_button = QPushButton(G.icon('Text-Replace'), "Replace")
+        self.replace_button = QPushButton(G.icon('Scanner--Streamline-Core'), "Replace")
         self.replace_button.clicked.connect(self.replace)
 
         widgets_layout.addLayout(LineLayout(self, self.search_button, self.replace_button))
@@ -757,7 +760,7 @@ class Settings(QDialog):
         self.theme.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'theme'))
 
         self.minimum_word_length, = self.addOption(
-            "Minimum Auto-suggestion Word's length",
+            "Minimum suggestion word's length",
             self.L_global,
             QSpinBox()
         )
@@ -822,6 +825,22 @@ class Settings(QDialog):
         self.verbose_level.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'verbose_level'))
 
         self.check_grammar_box = self.addGlobalOption('check_grammar', 'Enable Grammar Checking')
+        self.check_fast_typing_box = self.addGlobalOption('check_fast_typing', 'Enable Fast Typing Checking')
+
+        self.tahsin_host, = self.addOption(
+            'Tahsin Host',
+            self.L_global,
+            QLineEdit()
+        )
+        self.tahsin_port, = self.addOption(
+            'Tahsin Port',
+            self.L_global,
+            QSpinBox()
+        )
+        self.tahsin_port.setMaximum(25555)
+        self.tahsin_port.setMinimum(1)
+
+        # self.atom_server
 
         # LOCAL SETTINGS
         self.G_local = QGroupBox('Local Settings')
@@ -965,6 +984,9 @@ class Settings(QDialog):
                 S.GLOBAL.setAudioRecordPath(dialog.selectedFiles()[0])
                 self.audio_record_path.setText(S.GLOBAL.audio_record_path)
 
+        elif domain == 'check_fast_typing':
+            S.GLOBAL.check_fast_typing = state
+
         elif domain == 'check_grammar':
             S.GLOBAL.check_grammar = state
 
@@ -982,6 +1004,12 @@ class Settings(QDialog):
                 uniq='grammar_note'
             )
 
+        elif domain == 'tahsin_host':
+            S.GLOBAL.tahsin_host = state
+
+        elif domain == 'tahsin_port':
+            S.GLOBAL.tahsin_port = state
+
         if domain != 'verbose_level':
             S.GLOBAL.saveSetting(domain)
 
@@ -998,6 +1026,10 @@ class Settings(QDialog):
         self.auto_load_box.setChecked(S.GLOBAL.auto_load)
         self.minimum_word_length.setValue(S.GLOBAL.minimum_word_length)
         self.check_grammar_box.setChecked(S.GLOBAL.check_grammar)
+        self.check_fast_typing_box.setChecked(S.GLOBAL.check_fast_typing)
+
+        self.tahsin_host.setText(S.GLOBAL.tahsin_host)
+        self.tahsin_port.setValue(S.GLOBAL.tahsin_port)
 
         self.audio_map.setChecked(S.LOCAL.audio_map)
         self.connected_box.setChecked(S.LOCAL.connected)
@@ -1867,3 +1899,718 @@ class LexiconView(QWidget):
                     self.setFormat(idx, len(word), self.subhighlight)
 
                 pass
+
+
+class TahsinProcess(QRunnable):
+    name = 'tahsinProcess'
+
+    grammar = r"""root   ::= "{" ws (
+            string ":" ws string
+        )? "}<|end|>" ws
+
+        string ::=
+        "\"" (
+            [^"\\\x7F\x00-\x1F] |
+            "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]) # escapes
+        )* "\"" ws
+
+        ws ::= ([ \t\n] ws)?"""
+
+    server_args = {
+        "stream": True,
+        "n_batch": 2048,
+        "n_ctx": 2048,
+        "use_mlock": True,
+        "stop": ["<|end|>", "</s>"],
+        "repeat_last_n": 256,
+        "top_k": 5,
+        "min_p": 0.05,
+        "top_p": 0.95,
+        "tfs_z": 1,
+        "typical_p": 1,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "mirostat": 0,
+        "mirostat_tau": 5,
+        "mirostat_eta": 0.1,
+        "n_probs": 0,
+        'n-predict': True,
+        'repeat-penalty': 1.1,
+        'in-prefix': "<|user|>\n",
+        'in-suffix': "<|end|>\n<|assistant|>",
+        'grammar': grammar
+    }
+
+    arabic = re.compile(r'(\s*[\u0600-\u06FF]+\s*)')
+    repeat = re.compile(r'(.+)\1{5,}$')
+    premature = re.compile(r'`{2,}$')
+
+    def __init__(self, text: str, temperature: float, previous=None):
+        self.text = text
+        self.previous = previous
+        self.temperature = temperature
+        self.ratio = 1.0
+
+        self.signals = WorkerSignals()
+        self.terminate = False
+
+        super().__init__()
+
+    def evaluate_progress(self, result):
+        try:
+            correct_sentence = json.loads(result)['correct']
+        except:
+            if result.endswith('"'):
+                result += '}'
+            else:
+                result += '"}'
+            correct_sentence = json.loads(result)['correct']
+
+        differ = SequenceMatcher()
+        differ.set_seqs(self.text, correct_sentence)
+        self.ratio = differ.ratio()
+        op_codes = differ.get_opcodes()
+
+        arabic_chunks = [range(c.start(), c.end() - 1) for c in self.arabic.finditer(self.text)]
+
+        arabic = True
+        arabic_word = ''
+        arabic_word_chunk = None
+
+        for tpe, i_start, i_end, o_start, o_end in op_codes:
+            for chunk in arabic_chunks:
+                if i_start in chunk or i_end in chunk:
+                    arabic_word_chunk = chunk
+                    break
+            else:
+                arabic = False
+
+            if arabic:
+                arabic_word += self.text[i_start:i_end]
+            elif len(arabic_word):
+                self.signals.append.emit(arabic_word, 'equal', arabic_word_chunk.start, arabic_word_chunk.stop)
+                arabic_word = ''
+
+            if not arabic:
+                if tpe in ('equal', 'delete'):
+                    self.signals.append.emit(self.text[i_start:i_end], tpe, i_start, i_end)
+                else:
+                    self.signals.append.emit(correct_sentence[o_start:o_end], tpe, i_start, i_end)
+
+    def prompt(self):
+        if self.previous is not None:
+            prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
+Take in account the following previous sentence to correct the sentence : ```{self.previous.strip()}```. Never repeat this previous sentence in your answer.
+Answer as a JSON object like this : `{{ "correct": the corrected sentence }}`
+'''
+        else:
+            prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
+Answer as a JSON object like this : `{{ "correct": the corrected sentence }}`
+'''
+        return prompt
+
+    def run(self):
+        url = f"http://{S.GLOBAL.tahsin_host}:{S.GLOBAL.tahsin_port}/completion"
+        res = requests.post(url, json={"prompt": self.prompt(), "temperature": self.temperature, **self.server_args}, stream=True)
+        result = ''
+
+        for raw_rsvp in res.iter_lines():
+            if raw_rsvp:
+                rsvp = json.loads(raw_rsvp.strip(b'data: '))
+                result += rsvp['content']
+                progress = max(0, len(result) - 10)
+                progress /= len(self.text)
+                self.signals.progress.emit(int(progress * 100))
+
+                if self.repeat.search(result) is not None:
+                    self.signals.error.emit()
+                    return
+
+                if self.premature.search(result):
+                    result = self.premature.sub('', result) + '"}'
+                    break
+
+                if self.terminate:
+                    self.done(self.name)
+                    return
+
+        self.evaluate_progress(result)
+
+        self.signals.finished.emit()
+        self.done(self.name)
+
+
+class WorkerSignals(QObject):
+    progress = pyqtSignal(int)
+    append = pyqtSignal(str, str, int, int)
+    finished = pyqtSignal()
+    error = pyqtSignal()
+
+
+class TahsinBlock(QWidget):
+    font = QFont('Microsoft Uighur', 14)
+    fm = QFontMetrics(font)
+    strip_space = re.compile(r'^\s+')
+    applyChange = pyqtSignal(int, int, int, str, str, int, int)
+    finished = pyqtSignal(int)
+
+    colors = {
+        'equal': '#999',
+        'delete': '#f00',
+        'insert': '#0f0',
+        'replace': '#00f',
+    }
+
+    def __init__(self, block_id: int, sentence: int, pos_in_block: int, block_text: str, previous: str = None):
+        super().__init__()
+        # self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+        self.block_id = block_id
+        self.sentence_id = sentence
+        self.address = self.block_id * 100 + self.sentence_id
+        self.pos_in_block = pos_in_block
+        self.previous = previous
+
+        self.process = None
+        self.conform = False
+        self.error = False
+        self.done = False
+        self.stripped = 0
+        self.temperature = 0.0
+
+        self.referenceLabel = QLabel(f'{block_id}.{sentence}')
+        self.referenceLabel.setFont(self.font)
+        self.referenceLabel.setStyleSheet('color: #777;')
+        self.referenceLabel.setFixedWidth(25)
+
+        self.full_text = block_text
+        self.source_text = ''
+        self.text = ''
+
+        self.mainLayout = QHBoxLayout()
+        self.mainLayout.setSpacing(0)
+        self.setLayout(self.mainLayout)
+
+        self.layout = QGridLayout()
+        self.layout.setSpacing(0)
+
+        self.sourceLabel = QLabel(f'\u200E{self.text}')
+
+        self.sourceLabel.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.sourceLabel.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.sourceLabel.setFont(self.font)
+        self.sourceLabel.setWordWrap(True)
+
+        self.layout.addWidget(self.sourceLabel, 0, 0, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.layout.setRowStretch(0, 0)
+
+        self.progressBar = QProgressBar()
+        self.progressBar.setTextVisible(False)
+        self.progressBar.setMaximumWidth(25)
+
+        self.validChanges = QPushButton()
+        self.validChanges.setIcon(G.icon('Flash-1--Streamline-Core'))
+        self.validChanges.pressed.connect(self.changeAllPressed)
+        self.validChanges.setFlat(True)
+        self.validChanges.setMaximumWidth(25)
+        self.validChanges.setVisible(False)
+
+        self.retry = QPushButton()
+        self.retry.setIcon(G.icon('Ai-Redo-Spark--Streamline-Core'))
+        self.retry.pressed.connect(self.retryProcess)
+        self.retry.setFlat(True)
+        self.retry.setMaximumWidth(25)
+        self.retry.setVisible(False)
+
+        self.mainLayout.addWidget(self.referenceLabel, 0, Qt.AlignmentFlag.AlignTop)
+        self.mainLayout.addLayout(self.layout, 1)
+        self.mainLayout.addWidget(self.progressBar, 0, Qt.AlignmentFlag.AlignTop)
+        self.mainLayout.addWidget(self.validChanges, 0, Qt.AlignmentFlag.AlignTop)
+        self.mainLayout.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.removeList = {
+            'widgets': [],
+            'layouts': []
+        }
+
+        self.textChunks = []
+        self.redrawing = False
+
+        self.initialize()
+
+    @property
+    def contentWidth(self):
+        width = self.width() - 50
+        if self.progressBar.isVisible():
+            width -= 25
+        if self.validChanges.isVisible():
+            width -= 25
+        if self.retry.isVisible():
+            width -= 50
+        return width
+
+    @staticmethod
+    def cleanSentence(text):
+        chars = (('\xa0', ' '), (chr(T.TextOperator.audio_char), ''))
+        for char, rep in chars:
+            text = text.replace(char, rep)
+
+        return text
+
+    def initialize(self):
+        for id_w in reversed(range(len(self.removeList['widgets']))):
+            widget = self.removeList['widgets'][id_w]
+            widget.hide()
+            widget.deleteLater()
+            self.removeList['widgets'].pop(id_w)
+
+        for id_l in reversed(range(len(self.removeList['layouts']))):
+            layout = self.removeList['layouts'][id_l]
+            self.layout.removeItem(layout)
+            removeLayout(layout)
+            self.removeList['layouts'].pop(id_l)
+
+        self.line = self.addLine()
+        self.line_count = 1
+
+        self.sourceLabel.setText(f'\u200E{self.text}')
+        self.sourceLabel.setFixedWidth(self.contentWidth)
+
+        if self.conform:
+            self.sourceLabel.setStyleSheet(f'''color: #7498fe;''')
+        elif self.error:
+            self.sourceLabel.setStyleSheet(f'''color: #ff7500;''')
+
+        self.layout.addLayout(self.line, self.line_count, 0, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.last_line_width = 0
+
+    def setText(self, text=None):
+        self.error = False
+        self.done = False
+
+        self.retry.setVisible(False)
+        if not text:
+            text = self.source_text
+        else:
+            self.source_text = text
+
+        strip = self.strip_space.match(text)
+        if strip:
+            self.stripped = len(strip.group(0))
+            text = self.strip_space.sub('', text, 1)
+
+        self.text = text
+        self.conform = False
+        self.textChunks.clear()
+        self.initialize()
+
+        self.progressBar.setValue(0)
+        self.progressBar.setVisible(True)
+
+        if not re.search(r'[A-Za-z]', text):
+            self.forceConform()
+            self.finished.emit(self.address)
+        else:
+            self.process = TahsinProcess(text, temperature=self.temperature, previous=self.previous)
+            self.process.signals.progress.connect(self.progressBar.setValue)
+            self.process.signals.append.connect(self.addTextBlock)
+            self.process.signals.finished.connect(self.processingFinished)
+            self.process.signals.error.connect(self.processError)
+            S.POOL.start(self.process)
+
+    def killProcess(self):
+        if self.process is not None:
+            self.process.terminate = True
+
+    def retryProcess(self):
+        self.temperature += 0.2
+        self.setText()
+
+    def processingFinished(self):
+        self.progressBar.setVisible(False)
+
+        firstChunk, state, start, end = self.textChunks[0]
+        if len(self.textChunks) == 1 and firstChunk == self.text or\
+                (state == 'equal' and start == 0 and len(self.text) == end):
+            self.forceConform()
+        else:
+            if self.process.ratio < 0.8:
+                self.retry.setVisible(True)
+            self.validChanges.setVisible(True)
+
+        self.done = True
+        self.error = False
+
+        self.finished.emit(self.address)
+
+    def processError(self):
+        self.error = True
+        self.done = False
+
+        self.sourceLabel.setStyleSheet(f'''color: #ff7500;''')
+        self.retry.setVisible(True)
+        self.validChanges.setVisible(False)
+        self.progressBar.setVisible(False)
+
+        self.finished.emit(self.address)
+
+    def forceConform(self):
+        self.conform = True
+        self.done = True
+        self.error = False
+
+        self.textChunks.clear()
+        self.initialize()
+        self.progressBar.setVisible(False)
+        self.validChanges.setVisible(False)
+
+    def createButton(self, text: str, mode: str, width: int, start: int, end: int):
+        # print(f'createButton: {text}, {mode}, {start}, {end}')
+        button = QPushButton(text)
+        button.setFont(self.font)
+        button.setStyleSheet(f'''background: {self.colors[mode]}; color: black;''')
+        button.setFixedWidth(width)
+
+        if not self.redrawing:
+            self.textChunks.append((text, mode, start, end))
+
+        if mode != 'equal':
+            button.pressed.connect(partial(self.changePressed, start, end, text, mode))
+        else:
+            button.setDisabled(True)
+
+        return button
+
+    def addLine(self):
+        line = QHBoxLayout()
+        line.setSpacing(0)
+        line.setContentsMargins(0, 0, 0, 0)
+        self.removeList['layouts'].append(line)
+
+        return line
+
+    def applyTextChange(self, original, text, mode, start, end):
+        if mode in ('insert', 'replace'):
+            newText = original[:start] + text + original[end:]
+        elif mode == 'delete':
+            newText = original[:start] + original[end:]
+        else:
+            newText = original
+
+        return newText, len(newText) - len(original)
+
+    def changeAllPressed(self):
+        newText = self.text
+        for text, mode, start, end in reversed(self.textChunks):
+            newText, offset = self.applyTextChange(newText, text, mode, start, end)
+            if mode != 'equal':
+                self.applyChange.emit(
+                    self.block_id,
+                    self.pos_in_block + self.stripped + start,
+                    self.pos_in_block + self.stripped + end,
+                    text,
+                    mode,
+                    self.block_id * 100 + self.sentence_id,
+                    offset
+                )
+
+        self.textChunks.clear()
+        self.text = newText
+        self.forceConform()
+
+    def changePressed(self, start, end, text, mode):
+        newText, offset = self.applyTextChange(self.text, text, mode, start, end)
+
+        self.applyChange.emit(
+            self.block_id,
+            self.pos_in_block + self.stripped + start,
+            self.pos_in_block + self.stripped + end,
+            text,
+            mode,
+            self.block_id * 100 + self.sentence_id,
+            offset
+        )
+        self.setText(newText)
+
+        if len(self.textChunks) == 1:
+            self.forceConform()
+
+    def addTextBlock(self, text, mode='', start: int = 0, end: int = -1):
+        # print(f'addTextBlock: {text}, {mode}, {start}, {end}')
+        inc = 10
+        width = self.fm.horizontalAdvance(text) + inc
+
+        if (self.last_line_width + width) > self.contentWidth:
+            words = text.split()
+            idx = len(words)
+
+            while (self.last_line_width + width) > self.contentWidth:
+                if idx == 0:
+                    break
+                idx -= 1
+                width = self.fm.horizontalAdvance(' '.join(words[:idx])) + inc
+
+            button = self.createButton(' '.join(words[:idx]), mode, width, start, end)
+
+            self.last_line_width += width
+            self.line.addWidget(button)
+
+            if (self.last_line_width + self.fm.horizontalAdvance(' '.join(words[idx:])) + inc) > self.contentWidth:
+                self.line = self.addLine()
+                self.line_count += 1
+                self.layout.addLayout(self.line, self.line_count, 0, alignment=Qt.AlignmentFlag.AlignLeft)
+                self.last_line_width = 0
+                self.addTextBlock(' '.join(words[idx:]), mode, start, end)
+            else:
+                pass
+
+        else:
+            button = self.createButton(text, mode, width, start, end)
+            self.last_line_width += width
+            self.line.addWidget(button)
+
+    def fullRedraw(self):
+        self.redrawing = True
+        self.initialize()
+        # print(self.textChunks)
+        for textBlock in self.textChunks:
+            self.addTextBlock(*textBlock)
+        self.redrawing = False
+
+
+class TahsinDialog(QDialog):
+    widgets: [TahsinBlock]
+    sentence_splitter = re.compile(r'([.!?]+)')
+    blockUpdated = pyqtSignal(int, int, int, str, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.isOnline = self.is_tahsin_server_reachable()
+
+        self.setWindowTitle('Tahsin')
+        self.setMinimumHeight(400)
+        self.setMinimumWidth(600)
+        self.setWindowFlags(Qt.WindowType.Window)
+
+        self.doc = QTextDocument()
+        self.blocks = {}
+        self.widgets = {}
+
+        self.container = QWidget()
+        self.container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.mainLayout = QVBoxLayout()
+        self.mainLayout.setSpacing(0)
+        self.mainLayout.setContentsMargins(0, 0, 0, 0)
+
+        spacer = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.mainLayout.addSpacerItem(spacer)
+        self.container.setLayout(self.mainLayout)
+
+        self.scrollArea = QScrollArea()
+        self.scrollArea.setWidgetResizable(True)
+        self.scrollArea.setWidget(self.container)
+
+        layout = QVBoxLayout()
+        layout.setSpacing(0)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.offlineLabel = QLabel(f'Offline, try again when server ({S.GLOBAL.tahsin_host}:{S.GLOBAL.tahsin_port}) is online')
+        self.offlineLabel.setStyleSheet('color: red;')
+        self.offlineLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.offlineLabel.setVisible(not self.isOnline)
+
+        refreshButton = QPushButton('Refresh')
+        refreshButton.pressed.connect(self.refresh)
+        refreshButton.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.showConform = QCheckBox('Show conform texts')
+        self.showConform.stateChanged.connect(self.showConformChanged)
+        self.showConform.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
+
+        topLine = LineLayout(None, refreshButton, self.showConform)
+        topLine.setSpacing(5)
+
+        self.progressBar = QProgressBar()
+        self.progressBar.setFixedHeight(15)
+
+        layout.addWidget(self.offlineLabel)
+        layout.addLayout(topLine)
+        layout.addWidget(self.scrollArea)
+        layout.addWidget(self.progressBar)
+
+        self.resizing = False
+        self.refreshing = False
+
+        self.oldSize = self.size()
+        self.setLayout(layout)
+
+    @staticmethod
+    def is_tahsin_server_reachable():
+        return G.is_host_reachable(S.GLOBAL.tahsin_host, S.GLOBAL.tahsin_port)
+
+    @staticmethod
+    def isSameBlock(block_id: int, address: int) -> bool:
+        return -100 < (block_id * 100 - address) <= 0
+
+    def deleteWidget(self, address: int):
+        widget = self.widgets.pop(address)
+        widget.killProcess()
+        widget.hide()
+        widget.deleteLater()
+
+    def getByBlock(self, block_id: int) -> [TahsinBlock]:
+        return [b for b in filter(partial(self.isSameBlock, block_id), self.widgets.keys())]
+
+    def refresh(self):
+        self.isOnline = self.is_tahsin_server_reachable()
+        if not self.isOnline:
+            self.offlineLabel.setVisible(True)
+            return
+        else:
+            self.offlineLabel.setVisible(False)
+
+        self.refreshing = True
+        new_map = set()
+
+        for b_id in range(self.doc.blockCount()):
+            new_map.add(b_id)
+            block = self.doc.findBlockByNumber(b_id)
+            existing_blocks = self.getByBlock(b_id)
+
+            if len(existing_blocks):
+                if self.widgets[existing_blocks[0]].full_text != block.text():
+                    for w in existing_blocks:
+                        self.deleteWidget(w)
+                    new_map.add(b_id)
+            else:
+                new_map.add(b_id)
+
+        for address in [k for k in reversed(self.widgets.keys())]:
+            if not self.widgets[address].block_id in new_map:
+                self.deleteWidget(address)
+
+        for b_id in sorted(new_map):
+            self.updateBlock(b_id)
+
+        self.refreshing = False
+
+    def updateBlock(self, block_id: int):
+        block = self.doc.findBlockByNumber(block_id)
+        block_text = block.text()
+        sentences = self.sentence_splitter.split(block_text)
+        pos = 0
+
+        previous_sentence = None
+
+        for s_id in range(0, len(sentences), 2):
+            sentence = TahsinBlock.cleanSentence(sentences[s_id])
+            address = block_id * 100 + s_id // 2
+
+            if s_id + 1 < len(sentences):
+                punctuation = sentences[s_id + 1]
+            else:
+                punctuation = ''
+
+            full_sentence = f'{sentence}{punctuation}'
+
+            if address in self.widgets:
+                if self.widgets[address].source_text != full_sentence:
+                    self.deleteWidget(address)
+                else:
+                    pos += len(full_sentence)
+                    continue
+
+            if len(sentence) == 0:
+                pos += len(full_sentence)
+                continue
+
+            blockWidget = TahsinBlock(
+                block_id=block_id,
+                sentence=s_id // 2,
+                pos_in_block=pos,
+                block_text=block_text,
+                previous=previous_sentence
+            )
+
+            blockWidget.setMaximumWidth(self.width() - 5)
+            blockWidget.setText(full_sentence)
+            blockWidget.applyChange.connect(self.blockModified)
+            blockWidget.finished.connect(self.blockFinished)
+            self.widgets[address] = blockWidget
+
+            insertionPoint = len([w for w in filter(lambda x: x < address, self.widgets.keys())])
+            self.mainLayout.insertWidget(insertionPoint, blockWidget)
+
+            pos += len(full_sentence)
+            previous_sentence = full_sentence
+
+    def blockModified(self, block_id, start, end, text, mode, address, offset):
+        for i, adr in enumerate(filter(lambda x: x > address, self.getByBlock(block_id))):
+            self.widgets[adr].pos_in_block += offset
+            if i == 0:
+                self.widgets[adr].previous = text
+                self.widgets[adr].setText()
+
+        self.blockUpdated.emit(block_id, start, end, text, mode)
+
+    def blockFinished(self, address: int):
+        self.updateProgress()
+        widget = self.widgets[address]
+        state = True
+        if not self.showConform.isChecked():
+            state = not widget.conform
+        widget.setVisible(state)
+
+    def showConformChanged(self):
+        for widget in self.widgets.values():
+            state = True
+            if not self.showConform.isChecked():
+                state = not widget.conform
+            widget.setVisible(state)
+
+    def updateProgress(self):
+        p = sum([int(w.done) for w in self.widgets.values()])
+        e = sum([int(w.error) for w in self.widgets.values()])
+
+        total = len(self.widgets.values())
+
+        t = p + e
+        t /= total
+        t *= 100
+
+        self.progressBar.setValue(int(t))
+        self.progressBar.setFormat(f'{p}/{e}/{total}')
+
+    def propagateResize(self):
+        widget: TahsinBlock
+        for widget in self.widgets.values():
+            widget.setMaximumWidth(self.width() - 5)
+            widget.fullRedraw()
+
+    def resizeEvent(self, a0: QResizeEvent) -> None:
+        if self.width() != self.oldSize.width():
+            self.propagateResize()
+
+        self.oldSize = self.size()
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.WindowStateChange:
+            if self.isMaximized():
+                self.propagateResize()
+                self.oldSize = self.size()
+
+        super().changeEvent(event)
+    #
+    # def eventFilter(self, a0: QObject, a1: QEvent) -> bool:
+    #     if a1.type() == QEvent.Type.MouseButtonRelease or a1.type() == QEvent.Type.NonClientAreaMouseButtonRelease:
+    #         if self.resizing:
+    #             if self.size().width() != self.oldSize.width():
+    #                 self.oldSize = self.size()
+    #                 self.propagateResize()
+    #             self.resizing = False
+    #             self.removeEventFilter(self)
+    #     return super().eventFilter(a0, a1)
+
+    def closeEvent(self, a0):
+        for widget in self.widgets.values():
+            widget.killProcess()
+        super().closeEvent(a0)
