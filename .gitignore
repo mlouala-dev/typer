@@ -8,6 +8,7 @@ backup.db
 */ressources.db
 rsc/*.db
 .core-rsc/*
+*.db
 
 # Node artifact files
 node_modules/
