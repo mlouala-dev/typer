@@ -43,11 +43,14 @@ class Typer(QTextEdit):
 
     contentChanged = pyqtSignal()
     contentEdited = pyqtSignal()
+    blockSelectionChanged = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super(Typer, self).__init__(parent)
         self._win = parent
         self.anchor = None
+        self.currentBlock = 0
+
         children = self.children()
         self.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, True)
         # self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -115,6 +118,9 @@ class Typer(QTextEdit):
         self.initFormatting()
 
         self.document().blockCountChanged.connect(self.contentChanged.emit)
+        # Ensure any document mutation marks content as edited (paste, delete, programmatic edits).
+        self.document().contentsChanged.connect(self.contentEdited.emit)
+        self.cursorPositionChanged.connect(self.cursorPositionChange)
 
         # applying a simple syntax highlighter
         self.W_syntaxHighlighter = TyperHighlighter(self, self.document())
@@ -615,6 +621,13 @@ class Typer(QTextEdit):
         else:
             self.WL_autoComplete.hide()
 
+    def cursorPositionChange(self):
+        blockNumber = self.document().findBlock(self.textCursor().position()).blockNumber()
+
+        if blockNumber != self.currentBlock:
+            self.blockSelectionChanged.emit(blockNumber)
+            self.currentBlock = blockNumber
+
     def alter(self, block_id, start, end, text, mode):
         doc: QTextDocument
         tc: QTextCursor
@@ -653,6 +666,27 @@ class Typer(QTextEdit):
         doc.setDefaultFont(self.default_font)
         doc.setIndentWidth(10)
         doc.setDefaultTextOption(QTextOption(Qt.AlignmentFlag.AlignLeft))
+
+    def copyAs(self, mode: str):
+        tc = self.textCursor()
+        mimedata = QMimeData()
+
+        if mode == 'plain':
+            text = tc.selection().toPlainText()
+            text = text.replace(chr(T.TextOperator.audio_char), '')
+            mimedata.setText(text)
+
+        elif mode in ('html', 'clean'):
+            html = tc.selection().toHtml()
+
+            if mode == 'clean':
+                html = html.replace('<!--StartFragment-->', '').replace('<!--EndFragment-->', '')
+                html = T.Regex.filter_ptime_height.sub('', html)
+                html = T.Regex.filter_text_margin.sub('', html)
+
+            mimedata.setHtml(html)
+
+        QApplication.clipboard().setMimeData(mimedata, QClipboard.Mode.Clipboard)
 
     # AUDIO MAP
 
@@ -1094,8 +1128,8 @@ class Typer(QTextEdit):
 
         # handling some special shortcuts
         if (modifiers & Qt.KeyboardModifier.ControlModifier) and (modifiers & Qt.KeyboardModifier.ShiftModifier):
-
-            # to copy the HTML code of the selection
+            #
+            # # to copy the HTML code of the selection
             if key == Qt.Key.Key_C:
                 tc = self.textCursor()
                 QApplication.clipboard().setText(tc.selection().toHtml())
@@ -1351,6 +1385,32 @@ class Typer(QTextEdit):
         except TypeError as e:
             G.exception(e)
             M_main = self.createStandardContextMenu()
+
+        # removing Copy standard action
+        M_main.removeAction(M_main.actions()[4])
+
+        M_copy = QMenu(f'Copy...', M_main)
+        M_main.insertMenu(M_main.actions()[4], M_copy)
+
+        A_copy = QAction('as Plain Text\tCtrl+C', M_copy)
+        A_copy.setShortcut('Ctrl+C')
+        A_copy.setIcon(G.icon('Empty-Clipboard--Streamline-Core'))
+        A_copy.triggered.connect(partial(self.copyAs, 'plain'))
+
+        A_htmlCopy = QAction('as Html\tCtrl+Shift+C', M_copy)
+        A_htmlCopy.setShortcut('Ctrl+Shift+C')
+        A_htmlCopy.setIcon(G.icon('File-Code-1--Streamline-Core'))
+        A_htmlCopy.triggered.connect(partial(self.copyAs, 'html'))
+
+        A_cleanHtmlCopy = QAction('as clean Html\tCtrl+Alt+Shift+C', M_copy)
+        A_cleanHtmlCopy.setShortcut('Ctrl+Alt+Shift+C')
+        A_cleanHtmlCopy.setIcon(G.icon('File-Add-Alternate--Streamline-Core'))
+        A_cleanHtmlCopy.triggered.connect(partial(self.copyAs, 'clean'))
+
+        M_copy.addActions([A_copy, A_htmlCopy, A_cleanHtmlCopy])
+
+        # for i, action in enumerate(M_main.actions()):
+        #     print(i, action.text())
 
         # allow the user to add a separator, this one will be used later when exporting as PDF, it marks
         # the text displayed on the column along the PDF page preview

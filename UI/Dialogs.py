@@ -3,13 +3,13 @@ import copy
 import re
 import html
 import sqlite3
+
 import win32api
 import time
-import requests
-import json
 from logging import CRITICAL, ERROR, WARNING, INFO, DEBUG, NOTSET
 from functools import partial
 from difflib import SequenceMatcher
+import ollama
 
 from PyQt6.QtCore import *
 from PyQt6.QtGui import *
@@ -789,6 +789,7 @@ class Settings(QDialog):
             QLabel(),
             QPushButton('...')
         )
+        self.audio_record_path.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.audio_record_path_browse.setFixedWidth(35)
         self.audio_record_path_browse.clicked.connect(partial(self.updateGlobalSettings, 'audio_record_path'))
 
@@ -826,19 +827,6 @@ class Settings(QDialog):
 
         self.check_grammar_box = self.addGlobalOption('check_grammar', 'Enable Grammar Checking')
         self.check_fast_typing_box = self.addGlobalOption('check_fast_typing', 'Enable Fast Typing Checking')
-
-        self.tahsin_host, = self.addOption(
-            'Tahsin Host',
-            self.L_global,
-            QLineEdit()
-        )
-        self.tahsin_port, = self.addOption(
-            'Tahsin Port',
-            self.L_global,
-            QSpinBox()
-        )
-        self.tahsin_port.setMaximum(25555)
-        self.tahsin_port.setMinimum(1)
 
         # self.atom_server
 
@@ -906,7 +894,7 @@ class Settings(QDialog):
             self._win.dockViewer(not state)
 
         elif domain == 'audio_map':
-            S.LOCAL.W_audioMap = state
+            S.LOCAL.W_lineGraph = state
             if state:
                 self._win.typer.enableAudioMap()
             else:
@@ -1004,12 +992,6 @@ class Settings(QDialog):
                 uniq='grammar_note'
             )
 
-        elif domain == 'tahsin_host':
-            S.GLOBAL.tahsin_host = state
-
-        elif domain == 'tahsin_port':
-            S.GLOBAL.tahsin_port = state
-
         if domain != 'verbose_level':
             S.GLOBAL.saveSetting(domain)
 
@@ -1027,9 +1009,6 @@ class Settings(QDialog):
         self.minimum_word_length.setValue(S.GLOBAL.minimum_word_length)
         self.check_grammar_box.setChecked(S.GLOBAL.check_grammar)
         self.check_fast_typing_box.setChecked(S.GLOBAL.check_fast_typing)
-
-        self.tahsin_host.setText(S.GLOBAL.tahsin_host)
-        self.tahsin_port.setValue(S.GLOBAL.tahsin_port)
 
         self.audio_map.setChecked(S.LOCAL.audio_map)
         self.connected_box.setChecked(S.LOCAL.connected)
@@ -1901,45 +1880,12 @@ class LexiconView(QWidget):
                 pass
 
 
+TahsinMemory = {}
+TahsinMutex = QMutex()
+
+
 class TahsinProcess(QRunnable):
     name = 'tahsinProcess'
-
-    grammar = r"""root   ::= "{" ws (
-            string ":" ws string
-        )? "}<|end|>" ws
-
-        string ::=
-        "\"" (
-            [^"\\\x7F\x00-\x1F] |
-            "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]) # escapes
-        )* "\"" ws
-
-        ws ::= ([ \t\n] ws)?"""
-
-    server_args = {
-        "stream": True,
-        "n_batch": 2048,
-        "n_ctx": 2048,
-        "use_mlock": True,
-        "stop": ["<|end|>", "</s>"],
-        "repeat_last_n": 256,
-        "top_k": 5,
-        "min_p": 0.05,
-        "top_p": 0.95,
-        "tfs_z": 1,
-        "typical_p": 1,
-        "presence_penalty": 0,
-        "frequency_penalty": 0,
-        "mirostat": 0,
-        "mirostat_tau": 5,
-        "mirostat_eta": 0.1,
-        "n_probs": 0,
-        'n-predict': True,
-        'repeat-penalty': 1.1,
-        'in-prefix': "<|user|>\n",
-        'in-suffix': "<|end|>\n<|assistant|>",
-        'grammar': grammar
-    }
 
     arabic = re.compile(r'(\s*[\u0600-\u06FF]+\s*)')
     repeat = re.compile(r'(.+)\1{5,}$')
@@ -1956,18 +1902,9 @@ class TahsinProcess(QRunnable):
 
         super().__init__()
 
-    def evaluate_progress(self, result):
-        try:
-            correct_sentence = json.loads(result)['correct']
-        except:
-            if result.endswith('"'):
-                result += '}'
-            else:
-                result += '"}'
-            correct_sentence = json.loads(result)['correct']
-
+    def finalize(self, result):
         differ = SequenceMatcher()
-        differ.set_seqs(self.text, correct_sentence)
+        differ.set_seqs(self.text, result)
         self.ratio = differ.ratio()
         op_codes = differ.get_opcodes()
 
@@ -1995,49 +1932,67 @@ class TahsinProcess(QRunnable):
                 if tpe in ('equal', 'delete'):
                     self.signals.append.emit(self.text[i_start:i_end], tpe, i_start, i_end)
                 else:
-                    self.signals.append.emit(correct_sentence[o_start:o_end], tpe, i_start, i_end)
+                    self.signals.append.emit(result[o_start:o_end], tpe, i_start, i_end)
 
-    def prompt(self):
-        if self.previous is not None:
-            prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
-Take in account the following previous sentence to correct the sentence : ```{self.previous.strip()}```. Never repeat this previous sentence in your answer.
-Answer as a JSON object like this : `{{ "correct": the corrected sentence }}`
-'''
-        else:
-            prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
-Answer as a JSON object like this : `{{ "correct": the corrected sentence }}`
-'''
-        return prompt
+        while TahsinMutex.tryLock():
+            TahsinMemory[self.text] = result
 
-    def run(self):
-        url = f"http://{S.GLOBAL.tahsin_host}:{S.GLOBAL.tahsin_port}/completion"
-        res = requests.post(url, json={"prompt": self.prompt(), "temperature": self.temperature, **self.server_args}, stream=True)
-        result = ''
-
-        for raw_rsvp in res.iter_lines():
-            if raw_rsvp:
-                rsvp = json.loads(raw_rsvp.strip(b'data: '))
-                result += rsvp['content']
-                progress = max(0, len(result) - 10)
-                progress /= len(self.text)
-                self.signals.progress.emit(int(progress * 100))
-
-                if self.repeat.search(result) is not None:
-                    self.signals.error.emit()
-                    return
-
-                if self.premature.search(result):
-                    result = self.premature.sub('', result) + '"}'
-                    break
-
-                if self.terminate:
-                    self.done(self.name)
-                    return
-
-        self.evaluate_progress(result)
+        TahsinMutex.unlock()
 
         self.signals.finished.emit()
         self.done(self.name)
+
+    def prompt(self):
+        if self.previous is not None and bool(S.GLOBAL.tahsin.LLM['use_previous']):
+            prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
+Take in account the following previous sentence to correct the sentence : ```{self.previous.strip()}```. Never repeat this previous sentence in your answer.
+Do NOT comment your answer
+'''
+        else:
+            prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
+Do NOT comment your answer
+'''
+
+        if S.GLOBAL.tahsin.LLM['model'] == 'llama':
+            inprefix = f"<|im_start>system\n<|im_end|>\n<|im_start>user\n"
+            insuffix = "\n<|im_end|>\n<|im_start>assistant"
+            return f'{inprefix}{prompt}{insuffix}'
+
+        else:
+            return prompt
+
+    def run(self):
+        if self.text in TahsinMemory:
+            self.finalize(TahsinMemory[self.text])
+            return
+
+        result = ''
+        response = ollama.chat(
+            model=S.GLOBAL.tahsin.LLM['model'],  # Replace with your desired model
+            keep_alive='10s',
+            messages=[
+                {"role": "system", "content": S.GLOBAL.tahsin.LLM['system']},
+                {"role": "user", "content": self.prompt()}
+            ],
+            options={
+                'temperature': self.temperature,
+                **S.GLOBAL.tahsin.OLLAMA_PARAMS
+            },
+            stream=True  # Enable streaming
+        )
+
+        for chunk in response:
+            result += chunk.message.content
+
+            progress = max(0, len(result))
+            progress /= len(self.text)
+            self.signals.progress.emit(int(progress * 100))
+
+            if self.terminate:
+                self.done(self.name)
+                return
+
+        self.finalize(result)
 
 
 class WorkerSignals(QObject):
@@ -2048,17 +2003,21 @@ class WorkerSignals(QObject):
 
 
 class TahsinBlock(QWidget):
-    font = QFont('Microsoft Uighur', 14)
-    fm = QFontMetrics(font)
+    font = G.get_font(1)
+    fontmetrics = QFontMetrics(font)
+    label_color = {
+        True: 'color: #3290D0;',
+        False: 'color: #777;'
+    }
     strip_space = re.compile(r'^\s+')
     applyChange = pyqtSignal(int, int, int, str, str, int, int)
     finished = pyqtSignal(int)
 
     colors = {
-        'equal': '#999',
-        'delete': '#f00',
-        'insert': '#0f0',
-        'replace': '#00f',
+        'equal': '#9F9F9F',
+        'delete': '#F42',
+        'insert': '#83FF76',
+        'replace': '#337CFF',
     }
 
     def __init__(self, block_id: int, sentence: int, pos_in_block: int, block_text: str, previous: str = None):
@@ -2076,11 +2035,11 @@ class TahsinBlock(QWidget):
         self.error = False
         self.done = False
         self.stripped = 0
-        self.temperature = 0.0
+        self.temperature = float(S.GLOBAL.tahsin.LLM['temperature'])
 
         self.referenceLabel = QLabel(f'{block_id}.{sentence}')
         self.referenceLabel.setFont(self.font)
-        self.referenceLabel.setStyleSheet('color: #777;')
+        self.referenceLabel.setStyleSheet(self.label_color[False])
         self.referenceLabel.setFixedWidth(25)
 
         self.full_text = block_text
@@ -2146,7 +2105,7 @@ class TahsinBlock(QWidget):
         if self.validChanges.isVisible():
             width -= 25
         if self.retry.isVisible():
-            width -= 50
+            width -= 25
         return width
 
     @staticmethod
@@ -2156,6 +2115,16 @@ class TahsinBlock(QWidget):
             text = text.replace(char, rep)
 
         return text
+
+    def updateSourceLabel(self):
+        self.sourceLabel.setFixedWidth(self.contentWidth)
+
+        if self.conform:
+            self.sourceLabel.setStyleSheet(f'''color: #7498fe;''')
+        elif self.error:
+            self.sourceLabel.setStyleSheet(f'''color: #ff7500;''')
+        else:
+            self.sourceLabel.setStyleSheet(f'''color: #AAA;''')
 
     def initialize(self):
         for id_w in reversed(range(len(self.removeList['widgets']))):
@@ -2174,12 +2143,7 @@ class TahsinBlock(QWidget):
         self.line_count = 1
 
         self.sourceLabel.setText(f'\u200E{self.text}')
-        self.sourceLabel.setFixedWidth(self.contentWidth)
-
-        if self.conform:
-            self.sourceLabel.setStyleSheet(f'''color: #7498fe;''')
-        elif self.error:
-            self.sourceLabel.setStyleSheet(f'''color: #ff7500;''')
+        self.updateSourceLabel()
 
         self.layout.addLayout(self.line, self.line_count, 0, alignment=Qt.AlignmentFlag.AlignLeft)
         self.last_line_width = 0
@@ -2210,6 +2174,7 @@ class TahsinBlock(QWidget):
         if not re.search(r'[A-Za-z]', text):
             self.forceConform()
             self.finished.emit(self.address)
+
         else:
             self.process = TahsinProcess(text, temperature=self.temperature, previous=self.previous)
             self.process.signals.progress.connect(self.progressBar.setValue)
@@ -2223,24 +2188,34 @@ class TahsinBlock(QWidget):
             self.process.terminate = True
 
     def retryProcess(self):
-        self.temperature += 0.2
+        next_temperature = self.temperature + float(S.GLOBAL.tahsin.General['temperature_inc'])
+
+        if self.text in TahsinMemory:
+            TahsinMemory.pop(self.text)
+
+        if next_temperature <= 1.0:
+            self.temperature = next_temperature
+
         self.setText()
 
     def processingFinished(self):
         self.progressBar.setVisible(False)
 
-        firstChunk, state, start, end = self.textChunks[0]
-        if len(self.textChunks) == 1 and firstChunk == self.text or\
-                (state == 'equal' and start == 0 and len(self.text) == end):
-            self.forceConform()
-        else:
-            if self.process.ratio < 0.8:
-                self.retry.setVisible(True)
-            self.validChanges.setVisible(True)
+        if len(self.textChunks) > 0:
+            firstChunk, state, start, end = self.textChunks[0]
+
+            if len(self.textChunks) == 1 and firstChunk == self.text or (state == 'equal' and start == 0 and len(self.text) == end):
+                self.forceConform()
+
+        if self.process.ratio <= 1.0:
+            self.retry.setVisible(True)
+
+        self.validChanges.setVisible(True)
 
         self.done = True
         self.error = False
 
+        self.updateSourceLabel()
         self.finished.emit(self.address)
 
     def processError(self):
@@ -2248,11 +2223,16 @@ class TahsinBlock(QWidget):
         self.done = False
 
         self.sourceLabel.setStyleSheet(f'''color: #ff7500;''')
+
         self.retry.setVisible(True)
         self.validChanges.setVisible(False)
         self.progressBar.setVisible(False)
 
+        self.updateSourceLabel()
         self.finished.emit(self.address)
+
+        if bool(S.GLOBAL.tahsin.General['auto_correct']) and self.temperature < 1.0:
+            self.retryProcess()
 
     def forceConform(self):
         self.conform = True
@@ -2318,6 +2298,8 @@ class TahsinBlock(QWidget):
         self.text = newText
         self.forceConform()
 
+        self.finished.emit(self.address)
+
     def changePressed(self, start, end, text, mode):
         newText, offset = self.applyTextChange(self.text, text, mode, start, end)
 
@@ -2336,9 +2318,8 @@ class TahsinBlock(QWidget):
             self.forceConform()
 
     def addTextBlock(self, text, mode='', start: int = 0, end: int = -1):
-        # print(f'addTextBlock: {text}, {mode}, {start}, {end}')
-        inc = 10
-        width = self.fm.horizontalAdvance(text) + inc
+        inc = 5
+        width = self.fontmetrics.horizontalAdvance(text) + inc
 
         if (self.last_line_width + width) > self.contentWidth:
             words = text.split()
@@ -2348,14 +2329,14 @@ class TahsinBlock(QWidget):
                 if idx == 0:
                     break
                 idx -= 1
-                width = self.fm.horizontalAdvance(' '.join(words[:idx])) + inc
+                width = self.fontmetrics.horizontalAdvance(' '.join(words[:idx])) + inc
 
             button = self.createButton(' '.join(words[:idx]), mode, width, start, end)
 
             self.last_line_width += width
             self.line.addWidget(button)
 
-            if (self.last_line_width + self.fm.horizontalAdvance(' '.join(words[idx:])) + inc) > self.contentWidth:
+            if (self.last_line_width + self.fontmetrics.horizontalAdvance(' '.join(words[idx:])) + inc) > self.contentWidth:
                 self.line = self.addLine()
                 self.line_count += 1
                 self.layout.addLayout(self.line, self.line_count, 0, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -2372,15 +2353,19 @@ class TahsinBlock(QWidget):
     def fullRedraw(self):
         self.redrawing = True
         self.initialize()
-        # print(self.textChunks)
+
         for textBlock in self.textChunks:
             self.addTextBlock(*textBlock)
+
         self.redrawing = False
+
+    def setSelected(self, state: bool):
+        self.referenceLabel.setStyleSheet(self.label_color[state])
 
 
 class TahsinDialog(QDialog):
     widgets: [TahsinBlock]
-    sentence_splitter = re.compile(r'([.!?]+)')
+    sentence_splitter = re.compile(r'(?<! [p|pp])([.!?…]+)(?!")')
     blockUpdated = pyqtSignal(int, int, int, str, str)
 
     def __init__(self, parent=None):
@@ -2414,7 +2399,9 @@ class TahsinDialog(QDialog):
         layout.setSpacing(0)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.offlineLabel = QLabel(f'Offline, try again when server ({S.GLOBAL.tahsin_host}:{S.GLOBAL.tahsin_port}) is online')
+        self.offlineLabel = QLabel(f'''Offline, try again when server
+        ({S.GLOBAL.tahsin.General["host"]}:{S.GLOBAL.tahsin.General["port"]}) is online''')
+
         self.offlineLabel.setStyleSheet('color: red;')
         self.offlineLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.offlineLabel.setVisible(not self.isOnline)
@@ -2443,9 +2430,14 @@ class TahsinDialog(QDialog):
         self.oldSize = self.size()
         self.setLayout(layout)
 
+    def propagateFont(self):
+        self.setFont(G.get_font(1))
+        TahsinBlock.font = self.font()
+        TahsinBlock.fontmetrics = QFontMetrics(self.font())
+
     @staticmethod
     def is_tahsin_server_reachable():
-        return G.is_host_reachable(S.GLOBAL.tahsin_host, S.GLOBAL.tahsin_port)
+        return G.is_host_reachable(S.GLOBAL.tahsin.General['host'], S.GLOBAL.tahsin.General['port'])
 
     @staticmethod
     def isSameBlock(block_id: int, address: int) -> bool:
@@ -2456,6 +2448,10 @@ class TahsinDialog(QDialog):
         widget.killProcess()
         widget.hide()
         widget.deleteLater()
+
+    def cursorChanged(self, block: int):
+        for widget in self.widgets.values():
+            widget.setSelected(widget.block_id == block)
 
     def getByBlock(self, block_id: int) -> [TahsinBlock]:
         return [b for b in filter(partial(self.isSameBlock, block_id), self.widgets.keys())]
@@ -2523,7 +2519,7 @@ class TahsinDialog(QDialog):
                 pos += len(full_sentence)
                 continue
 
-            blockWidget = TahsinBlock(
+            self.widgets[address] = blockWidget = TahsinBlock(
                 block_id=block_id,
                 sentence=s_id // 2,
                 pos_in_block=pos,
@@ -2531,11 +2527,11 @@ class TahsinDialog(QDialog):
                 previous=previous_sentence
             )
 
-            blockWidget.setMaximumWidth(self.width() - 5)
-            blockWidget.setText(full_sentence)
             blockWidget.applyChange.connect(self.blockModified)
             blockWidget.finished.connect(self.blockFinished)
-            self.widgets[address] = blockWidget
+
+            blockWidget.setFixedWidth(self.width() - 5)
+            blockWidget.setText(full_sentence)
 
             insertionPoint = len([w for w in filter(lambda x: x < address, self.widgets.keys())])
             self.mainLayout.insertWidget(insertionPoint, blockWidget)
@@ -2546,18 +2542,21 @@ class TahsinDialog(QDialog):
     def blockModified(self, block_id, start, end, text, mode, address, offset):
         for i, adr in enumerate(filter(lambda x: x > address, self.getByBlock(block_id))):
             self.widgets[adr].pos_in_block += offset
+
             if i == 0:
                 self.widgets[adr].previous = text
-                self.widgets[adr].setText()
 
         self.blockUpdated.emit(block_id, start, end, text, mode)
 
     def blockFinished(self, address: int):
         self.updateProgress()
+
         widget = self.widgets[address]
         state = True
+
         if not self.showConform.isChecked():
             state = not widget.conform
+
         widget.setVisible(state)
 
     def showConformChanged(self):
@@ -2583,7 +2582,7 @@ class TahsinDialog(QDialog):
     def propagateResize(self):
         widget: TahsinBlock
         for widget in self.widgets.values():
-            widget.setMaximumWidth(self.width() - 5)
+            widget.setFixedWidth(self.width() - 5)
             widget.fullRedraw()
 
     def resizeEvent(self, a0: QResizeEvent) -> None:
@@ -2592,23 +2591,14 @@ class TahsinDialog(QDialog):
 
         self.oldSize = self.size()
 
-    def changeEvent(self, event: QEvent) -> None:
-        if event.type() == QEvent.Type.WindowStateChange:
-            if self.isMaximized():
-                self.propagateResize()
-                self.oldSize = self.size()
-
-        super().changeEvent(event)
+    # def changeEvent(self, event: QEvent) -> None:
+    #     if event.type() == QEvent.Type.WindowStateChange:
+    #         if self.isMaximized():
+    #             print('maximizing', self.oldSize, self.size())
+    #             self.propagateResize()
+    #             self.oldSize = self.size()
     #
-    # def eventFilter(self, a0: QObject, a1: QEvent) -> bool:
-    #     if a1.type() == QEvent.Type.MouseButtonRelease or a1.type() == QEvent.Type.NonClientAreaMouseButtonRelease:
-    #         if self.resizing:
-    #             if self.size().width() != self.oldSize.width():
-    #                 self.oldSize = self.size()
-    #                 self.propagateResize()
-    #             self.resizing = False
-    #             self.removeEventFilter(self)
-    #     return super().eventFilter(a0, a1)
+    #     super().changeEvent(event)
 
     def closeEvent(self, a0):
         for widget in self.widgets.values():

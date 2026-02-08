@@ -2,8 +2,7 @@
 """
 The Settings manager
 """
-import copy
-import functools
+import json
 import sqlite3
 import html
 import tempfile
@@ -1139,13 +1138,363 @@ class GlobalSettings(_Settings):
         'latin_font_family': 'Arial',
         'font_size': 14,
         'check_grammar': True,
-        'tahsin_host': '127.0.0.1',
-        'tahsin_port': 9998,
-        'check_fast_typing': True
+        'check_fast_typing': True,
+        'tahsin': {
+            'General': {
+                'host': 'localhost',
+                'port': 11434,
+                'auto_correct': True,
+                'temperature_inc': 0.2
+            },
+            'LLM': {
+                'model': 'gemma3',
+                'system': 'You answer the best you can in french. Never add english translation to your answer.',
+                'temperature': 0.0,
+                'use_previous': True
+            },
+            'OLLAMA_PARAMS': {
+                'mirostat': 2,
+                'num_ctx': 2048
+            }
+        }
     }
+
+    yaml_sections = [
+        ('general', (
+            'lang',
+            'theme',
+        )),
+        ('ui', (
+            'toolbar',
+            'text_toolbar',
+            'arabic_font_family',
+            'latin_font_family',
+            'font_size',
+        )),
+        ('files', (
+            'last_file',
+            'default_path',
+            'update_default_path',
+            'auto_load',
+        )),
+        ('audio', (
+            'audio_input_device',
+            'audio_record_path',
+            'audio_sample_rate',
+        )),
+        ('typing', (
+            'minimum_word_length',
+            'check_grammar',
+            'check_fast_typing',
+        )),
+    ]
 
     step = pyqtSignal(int, str)
     loaded = pyqtSignal()
+
+    def create_db_link(self):
+        # Global settings are stored in a YAML file, not in sqlite
+        return
+
+    def _yaml_read(self) -> dict:
+        if not os.path.isfile(self.filename):
+            return {}
+
+        def parse_value(value: str):
+            if value.startswith('"') and value.endswith('"'):
+                try:
+                    return json.loads(value)
+                except json.JSONDecodeError:
+                    return value[1:-1]
+
+            if value.startswith("'") and value.endswith("'"):
+                return value[1:-1].replace("''", "'")
+
+            lower = value.lower()
+            if lower in ('true', 'yes', 'on'):
+                return True
+            if lower in ('false', 'no', 'off'):
+                return False
+            if lower in ('null', 'none', '~'):
+                return None
+
+            if re.fullmatch(r'[-+]?\d+', value):
+                return int(value)
+            if re.fullmatch(r'[-+]?(?:\d*\.\d+|\d+\.\d*)(?:[eE][-+]?\d+)?|[-+]?\d+[eE][-+]?\d+', value):
+                return float(value)
+
+            return value
+
+        def strip_comment(line: str) -> str:
+            in_single = False
+            in_double = False
+            for i, ch in enumerate(line):
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                elif ch == '"' and not in_single:
+                    in_double = not in_double
+                elif ch == '#' and not in_single and not in_double:
+                    return line[:i]
+            return line
+
+        tree = {}
+        section = None
+        subsection = None
+        with open(self.filename, mode='r', encoding='utf-8') as f:
+            for raw in f.readlines():
+                cleaned = strip_comment(raw).rstrip()
+                if not cleaned:
+                    continue
+
+                indent = len(raw) - len(raw.lstrip(' '))
+                line = cleaned.strip()
+
+                if line.endswith(':') and line.count(':') == 1:
+                    key = line[:-1].strip()
+                    if not key:
+                        continue
+
+                    if indent == 0:
+                        section = key
+                        subsection = None
+                        tree.setdefault(section, {})
+                    elif indent == 2 and section:
+                        subsection = key
+                        if isinstance(tree.get(section), dict):
+                            tree[section].setdefault(subsection, {})
+                    continue
+
+                if ':' not in line:
+                    continue
+
+                key, value = line.split(':', 1)
+                key = key.strip()
+                value = value.strip()
+
+                if not key:
+                    continue
+
+                parsed = parse_value(value)
+
+                if indent == 0:
+                    tree[key] = parsed
+                    section = None
+                    subsection = None
+                elif indent == 2 and section:
+                    if isinstance(tree.get(section), dict):
+                        tree[section][key] = parsed
+                elif indent == 4 and section and subsection:
+                    if isinstance(tree.get(section), dict) and isinstance(tree[section].get(subsection), dict):
+                        tree[section][subsection][key] = parsed
+
+        settings = {}
+        section_keys = {name: keys for name, keys in self.yaml_sections}
+        for section_name, keys in self.yaml_sections:
+            if section_name in tree and isinstance(tree[section_name], dict):
+                for key in keys:
+                    if key in tree[section_name]:
+                        settings[key] = tree[section_name][key]
+
+        for key, value in tree.items():
+            if key in self.defaults and key != 'tahsin':
+                settings[key] = value
+
+        if isinstance(tree.get('tahsin'), dict):
+            settings['tahsin'] = tree['tahsin']
+
+        for key, value in tree.items():
+            if key not in section_keys and key not in self.defaults and key != 'tahsin':
+                settings[key] = value
+
+        return settings
+
+    def _yaml_write(self, settings: dict):
+        def format_value(val):
+            if isinstance(val, bool):
+                return 'true' if val else 'false'
+            if val is None:
+                return 'null'
+            if isinstance(val, (int, float)):
+                return str(val)
+            return json.dumps(str(val))
+
+        section_map = {}
+        for section, keys in self.yaml_sections:
+            for key in keys:
+                section_map[key] = section
+
+        lines = []
+        handled = set()
+
+        for section, keys in self.yaml_sections:
+            section_lines = []
+            for key in keys:
+                if key in settings:
+                    section_lines.append(f'  {key}: {format_value(settings[key])}')
+                    handled.add(key)
+
+            if section_lines:
+                lines.append(f'{section}:')
+                lines.extend(section_lines)
+                lines.append('')
+
+        tahsin = settings.get('tahsin')
+        tahsin_defaults = self.defaults.get('tahsin', {})
+        if isinstance(tahsin, dict):
+            lines.append('tahsin:')
+            handled.add('tahsin')
+
+            if isinstance(tahsin_defaults, dict) and tahsin_defaults:
+                section_order = list(tahsin_defaults.keys())
+            else:
+                section_order = list(tahsin.keys())
+
+            for subsec in section_order:
+                if subsec not in tahsin:
+                    continue
+                subdata = tahsin.get(subsec, {})
+                if isinstance(subdata, dict):
+                    lines.append(f'  {subsec}:')
+                    if isinstance(tahsin_defaults, dict) and isinstance(tahsin_defaults.get(subsec), dict):
+                        key_order = list(tahsin_defaults[subsec].keys())
+                    else:
+                        key_order = list(subdata.keys())
+                    for key in key_order:
+                        if key in subdata:
+                            lines.append(f'    {key}: {format_value(subdata[key])}')
+                else:
+                    lines.append(f'  {subsec}: {format_value(subdata)}')
+
+            for subsec, subdata in tahsin.items():
+                if subsec in section_order:
+                    continue
+                if isinstance(subdata, dict):
+                    lines.append(f'  {subsec}:')
+                    for key, val in subdata.items():
+                        lines.append(f'    {key}: {format_value(val)}')
+                else:
+                    lines.append(f'  {subsec}: {format_value(subdata)}')
+
+            lines.append('')
+
+        extra_keys = [key for key in settings.keys() if key not in handled]
+        if extra_keys:
+            lines.append('misc:')
+            for key in extra_keys:
+                lines.append(f'  {key}: {format_value(settings[key])}')
+            lines.append('')
+
+        if lines and lines[-1] == '':
+            lines.pop()
+
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix='config_', suffix='.yaml', dir=os.path.dirname(self.filename))
+        try:
+            with os.fdopen(tmp_fd, mode='w', encoding='utf-8') as f:
+                f.write('\n'.join(lines))
+                f.write('\n')
+            os.replace(tmp_name, self.filename)
+        finally:
+            if os.path.isfile(tmp_name):
+                os.remove(tmp_name)
+
+    def _read_legacy_db(self) -> dict:
+        if not os.path.isfile(self.legacy_filename):
+            return {}
+
+        try:
+            db = sqlite3.connect(self.legacy_filename)
+            cursor = db.cursor()
+            settings = {key: stg for key, stg in cursor.execute('SELECT * FROM settings').fetchall()}
+            db.close()
+            return settings
+        except sqlite3.Error:
+            return {}
+
+    def _read_legacy_tahsin_cfg(self) -> dict:
+        legacy_path = G.abs_path('tahsin.cfg')
+        if not os.path.isfile(legacy_path):
+            return {}
+
+        try:
+            import configparser
+            config = configparser.ConfigParser()
+            config.read(legacy_path)
+            result = {}
+            for section in config.sections():
+                options = {}
+                for option in config.options(section):
+                    raw = config.get(section, option)
+                    try:
+                        options[option] = int(raw)
+                        continue
+                    except ValueError:
+                        pass
+                    try:
+                        options[option] = float(raw)
+                        continue
+                    except ValueError:
+                        pass
+                    lower = raw.lower()
+                    if lower in ('true', 'yes', 'on'):
+                        options[option] = True
+                    elif lower in ('false', 'no', 'off'):
+                        options[option] = False
+                    else:
+                        options[option] = raw
+                result[section] = options
+            return result
+        except Exception:
+            return {}
+
+    def buildCoreSettings(self):
+        settings = dict(self.defaults)
+        self._yaml_write(settings)
+        return settings
+
+    def loadCoreSettings(self) -> dict:
+        settings = self._yaml_read()
+
+        if not settings:
+            legacy = self._read_legacy_db()
+            if legacy:
+                settings = legacy
+                self._yaml_write(settings)
+            else:
+                settings = dict(self.defaults)
+                self._yaml_write(settings)
+
+        changed = False
+        for key, default_value in self.defaults.items():
+            if key == 'tahsin':
+                if not isinstance(settings.get('tahsin'), dict):
+                    legacy_tahsin = self._read_legacy_tahsin_cfg()
+                    if legacy_tahsin:
+                        settings['tahsin'] = legacy_tahsin
+                    else:
+                        G.error('Core setting "tahsin" not found, updating the file')
+                        settings['tahsin'] = json.loads(json.dumps(default_value))
+                    changed = True
+                else:
+                    for section, section_defaults in default_value.items():
+                        if section not in settings['tahsin'] or not isinstance(settings['tahsin'][section], dict):
+                            settings['tahsin'][section] = json.loads(json.dumps(section_defaults))
+                            changed = True
+                            continue
+                        for opt_key, opt_value in section_defaults.items():
+                            if opt_key not in settings['tahsin'][section]:
+                                settings['tahsin'][section][opt_key] = opt_value
+                                changed = True
+                continue
+
+            if key not in settings:
+                G.error(f'Core setting "{key}" not found, updating the file')
+                settings[key] = default_value
+                changed = True
+
+        if changed:
+            self._yaml_write(settings)
+
+        return settings
 
     def __init__(self):
         self.QURAN = GlobalSettings.Quran()
@@ -1153,8 +1502,8 @@ class GlobalSettings(_Settings):
         self.CORPUS = GlobalSettings.Corpus()
 
         super().__init__()
-        self.filename = G.appdata_path('config.db')
-        self.create_db_link()
+        self.filename = G.appdata_path('config.yaml')
+        self.legacy_filename = G.appdata_path('config.db')
 
         self.lang = self.defaults['lang']
         self.theme = self.defaults['theme']
@@ -1179,8 +1528,7 @@ class GlobalSettings(_Settings):
         self.check_grammar = self.defaults['check_grammar']
         self.check_fast_typing = self.defaults['check_fast_typing']
 
-        self.tahsin_host = self.defaults['tahsin_host']
-        self.tahsin_port = self.defaults['tahsin_port']
+        self.tahsin = ConfigObject(self.defaults['tahsin'])
 
         self.AUDIOMAP = Audio.AudioMap
 
@@ -1210,8 +1558,6 @@ class GlobalSettings(_Settings):
 
     def loadSettings(self):
         settings = self.loadCoreSettings()
-        # closing file if other instance needs it
-        self.db.close()
 
         self.setTheme(settings['theme'])
 
@@ -1248,8 +1594,7 @@ class GlobalSettings(_Settings):
         self.check_grammar = bool(settings['check_grammar'])
         self.check_fast_typing = bool(settings['check_fast_typing'])
 
-        self.tahsin_host = settings['tahsin_host']
-        self.tahsin_port = int(settings['tahsin_port'])
+        self.tahsin = ConfigObject(settings.get('tahsin', self.defaults['tahsin']))
 
         self.loaded.emit()
 
@@ -1259,11 +1604,9 @@ class GlobalSettings(_Settings):
         :param setting:
         :return:
         """
-        self.create_db_link()
-
-        super().saveSetting(setting)
-
-        self.db.close()
+        settings = self._yaml_read()
+        settings[setting] = self.__dict__[setting]
+        self._yaml_write(settings)
 
 
 class LocalSettings(_Settings):
@@ -1322,7 +1665,7 @@ class LocalSettings(_Settings):
 
         def __init__(self, db: sqlite3.Connection = None, cursor: sqlite3.Cursor = None):
             self._mod = set()
-            self._book = {}
+            self._book = {0: LocalSettings.Book.Page('')}
             self._db = db
             self._cursor = cursor
 
@@ -1834,11 +2177,11 @@ class LocalSettings(_Settings):
             PRIMARY KEY("page" AUTOINCREMENT)
         );
         CREATE TABLE "dict" (
-            "word"	TEXT,
-            "count"	INTEGER,
-            "before"	TEXT
-            CONSTRAINT "uniq" UNIQUE("word","before")
-        );
+			"word"	TEXT,
+			"count"	INTEGER,
+			"before"	TEXT,
+			CONSTRAINT "unique" UNIQUE("word","before")
+		);
         CREATE TABLE "topics" (
             "name"	TEXT,
             "page"	INTEGER,
@@ -1846,15 +2189,13 @@ class LocalSettings(_Settings):
         );
         '''
 
-        try:
-            self.cursor.executescript(creation_query)
+        # try:
+        self.cursor.executescript(creation_query)
 
-        except sqlite3.OperationalError:
-            return False
+        # except sqlite3.OperationalError:
+        #     return False
 
-        else:
-            self.db.commit()
-
+        self.db.commit()
         self.buildCoreSettings()
 
         self.BOOK = LocalSettings.Book(self.db, self.cursor)
@@ -2104,6 +2445,29 @@ class LocalSettings(_Settings):
 
     def hasPDF(self):
         return bool(self.PDF)
+
+
+class ConfigObject(object):
+    def __init__(self, data=None):
+        self.sections = {}
+
+        if isinstance(data, dict):
+            self.load_from_dict(data)
+
+    def display(self):
+        result = ['Configuration File']
+        for section in self.sections:
+            result.append(f'[{section}]')
+            for option in self.sections[section]:
+                result.append(f'  {option} : {self.sections[section][option]}')
+        return '\n'.join(result)
+
+    def load_from_dict(self, data: dict):
+        for section, options in data.items():
+            if not isinstance(options, dict):
+                continue
+            self.__setattr__(section, options)
+            self.sections[section] = options
 
 
 GLOBAL = GlobalSettings()

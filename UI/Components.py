@@ -466,6 +466,9 @@ class StatusBar(QStatusBar):
         self.addPermanentWidget(self.saving_icon, 0)
         self.addPermanentWidget(self.saved_icon, 0)
 
+    def propagateFont(self):
+        self.setFont(G.get_font(0.9))
+
     def updateStatus(self, val: int = 0, msg: str = '') -> None:
         """
         Update progress bar

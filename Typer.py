@@ -12,10 +12,11 @@ from PyQt6.QtCore import *
 
 from UI import QuranWorker, Editor
 from UI.HadithWorker import HadithSearch
-from UI.Dialogs import Settings, Navigator, GlobalSearch, Exporter, Jumper, LexiconView, TahsinDialog
+from UI.Dialogs import Settings, Navigator, GlobalSearch, Exporter, Jumper, LexiconView, TahsinDialog, TahsinMemory
 from UI.Components import StatusBar, Summary, MainToolbar, SplashScreen, TextToolbar, TopicsBar, BreadCrumbs
 
 from tools import G, PDF, Audio, S, T
+from tools.AI import GeminiGeneration
 
 # Exception catch for Qt
 
@@ -40,6 +41,7 @@ class TyperWIN(QMainWindow):
     """
     The main window's class
     """
+    ai_generation_done = pyqtSignal(str)
     _file: str
     _version = G.__ver__
     _variant = ''
@@ -66,6 +68,8 @@ class TyperWIN(QMainWindow):
         self.page_nb = 0
         self.undo_stack = QUndoStack(self)
         self.undo_stack.setUndoLimit(1000)
+        self._ai_generation_mutex = QMutex()
+        self.ai_generation_done.connect(self._apply_ai_generation)
 
         _splash.progress(10, "Loading Hadith Database...")
         self.container = QWidget(self)
@@ -128,16 +132,18 @@ class TyperWIN(QMainWindow):
         self.exporter = Exporter(self)
         self.jumper = Jumper(self)
         G.SHORTCUT['book_jumper'].register(self, self.jumper.show)
-        self.font_propagate.extend([
-            self.navigator.propagateFont,
-            self.lexicon.propagateFont,
-            self.exporter.propagateFont,
-            self.jumper.propagateFont
-        ])
 
         self.tahsin = TahsinDialog(self)
         G.SHORTCUT['tahsin'].register(self, self.openTahsin)
         G.SHORTCUT['refresh_tahsin'].register(self, self.refreshTahsin)
+
+        self.font_propagate.extend([
+            self.navigator.propagateFont,
+            self.lexicon.propagateFont,
+            self.exporter.propagateFont,
+            self.jumper.propagateFont,
+            self.tahsin.propagateFont
+        ])
 
         self.viewer_frame.hide()
         self.summary_view.hide()
@@ -174,6 +180,8 @@ class TyperWIN(QMainWindow):
 
         _splash.progress(65, "Loading UI Status Bar...")
         self.statusbar = StatusBar()
+
+        self.font_propagate.append(self.statusbar.propagateFont)
 
         _splash.progress(70, "Loading Audio Recorder...")
         self.audio_recorder = Audio.AudioWorker()
@@ -274,8 +282,8 @@ class TyperWIN(QMainWindow):
         self.typer.contentChanged.connect(partial(self.summary_view.build, self.typer.document()))
         self.typer.contentChanged.connect(self.summary_view.updateSummaryHighLight)
         self.typer.cursorPositionChanged.connect(self.summary_view.updateSummaryHighLight)
-
-        self.setWindowTitle(f'{self._title} v{G.__ver__}')
+        self.typer.blockSelectionChanged.connect(self.tahsin.cursorChanged)
+        self.setWindowTitle(f'{self._title} - v{G.__ver__}')
 
         self.show()
         self.typer.setFocus()
@@ -296,28 +304,26 @@ class TyperWIN(QMainWindow):
         Display dialog to create a new project
         """
 
-        # we first make sure that changes has been saved
-        if self.checkChanges():
-            # markin file as saving
-            self.statusbar.updateSavedState(1)
+        # markin file as saving
+        self.statusbar.updateSavedState(1)
 
-            # open new file dialog
-            dialog = self.defaultDialogContext('New Project', path=S.GLOBAL.default_path)
+        # open new file dialog
+        dialog = self.defaultDialogContext('New Project', path=S.GLOBAL.default_path)
 
-            if dialog.exec():
-                filename = dialog.selectedFiles()
-                filename = filename[0]
+        if dialog.exec():
+            filename = dialog.selectedFiles()
+            filename = filename[0]
 
-                # init a new database for the file
-                self.createNewFile(filename)
-                self._file = filename
+            # init a new database for the file
+            self.createNewFile(filename)
+            self._file = filename
 
-                # reset some ui's settings
-                self.viewer_frame.hide()
-                self.toolbar.buttons['viewer'].setDisabled(True)
+            # reset some ui's settings
+            self.viewer_frame.hide()
+            self.toolbar.buttons['viewer'].setDisabled(True)
 
-                # marks file as saved
-                self.statusbar.updateSavedState(2)
+            # marks file as saved
+            self.statusbar.updateSavedState(2)
 
     def openProjectDialog(self):
         """
@@ -600,6 +606,8 @@ class TyperWIN(QMainWindow):
 
         self.typer.enableAudioMap()
 
+        TahsinMemory.clear()
+
         return True
 
     # SETTINGS
@@ -748,6 +756,8 @@ class TyperWIN(QMainWindow):
         # adding the current page to the db
         S.LOCAL.BOOK[0].content = self.typer.toHtml()
         S.LOCAL.BOOK[0].cursor = self.typer.textCursor().position()
+        
+        S.LOCAL.BOOK.setModified(0)
         S.LOCAL.BOOK.savePage(0)
 
     @G.debug
@@ -962,6 +972,12 @@ class TyperWIN(QMainWindow):
 
         self.setWindowTitle(f'{self.getFilesName()} - {self._title} v{G.__ver__}')
 
+    def _apply_ai_generation(self, html: str):
+        self.typer.textCursor().insertHtml(html)
+        S.LOCAL.BOOK.setModified(S.LOCAL.page)
+        S.LOCAL.BOOK.savePage(S.LOCAL.page)
+        self.setModified()
+
     @staticmethod
     def defaultDialogContext(title='',
                              path=S.GLOBAL.default_path,
@@ -1050,6 +1066,49 @@ class TyperWIN(QMainWindow):
 
         elif modifiers == Qt.KeyboardModifier.AltModifier and e.key() == Qt.Key.Key_S:
             self.jumper.show()
+
+        elif modifiers == Qt.KeyboardModifier.AltModifier and e.key() == Qt.Key.Key_F:
+            print("AI processing...")
+            raw_html = T.HTML.extractTextFragment(self.typer.textCursor().selection().toHtml())
+            parts = GeminiGeneration.hadith_html_splitter.split(raw_html)
+            self.AI_Generation = ['' for p in parts]
+            self.AI_Generation_count = 0
+            
+            def callback(place, response=None):
+                done = False
+                final_html = ''
+                with QMutexLocker(self._ai_generation_mutex):
+                    if response is not None:
+                        self.AI_Generation[place] = response
+
+                    self.AI_Generation_count += 1
+                    print(f'AI processing ({self.AI_Generation_count})...')
+
+                    if self.AI_Generation_count == len(parts):
+                        done = True
+                        final_html = ''.join(self.AI_Generation)
+
+                if done:
+                    print("======================")
+                    print("AI generation finished")
+                    print("======================")
+                    self.ai_generation_done.emit(final_html)
+            
+            for i, html_part in enumerate(parts):
+                payload = dict(
+                    step=i,
+                    parts=parts,
+                    html_part=html_part
+                )
+                
+                generator = GeminiGeneration(payload, callback)
+                S.POOL.start(generator)
+            
+            # while self.AI_Generation_count < len(parts):
+            #     time.sleep(1)
+            #     print(f'waiting for final answer... {self.AI_Generation_count}/{len(parts)}')
+            
+            # self.typer.textCursor().insertHtml(self.AI_Generation)
 
         # Override the page_up and page_down to switch between project's pages
         elif e.key() == Qt.Key.Key_PageUp and S.LOCAL.BOOK:

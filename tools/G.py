@@ -21,7 +21,7 @@ from PyQt6.QtSql import QSqlDatabase
 
 # The application's core settings
 __app__ = 'Typer'  # name
-__ver__ = 2.5  # version
+__ver__ = 2.8  # version
 __ext__ = '786'  # extension
 __debug_level__ = logging.ERROR
 
@@ -31,7 +31,7 @@ __ar_font__ = 'Arial'
 
 
 def get_font_size(size: float = 1.2):
-    return int(int(size * 12 * 10) / 10.0)
+    return int(int(size * 10 * 10) / 10.0)
 
 
 __font_size__ = 12

@@ -6,6 +6,7 @@
 # Typer backup
 backup.db
 */ressources.db
+rsc/hadith.db
 
 # Node artifact files
 node_modules/

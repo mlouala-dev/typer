@@ -1,7 +1,6 @@
 # بسم الله الرحمان الرحيم
 """
 Some handful text operations especially on HTML code
-NOT IMPLEMENTED YET
 """
 import re
 import sys
@@ -65,6 +64,8 @@ class Regex:
         content = Regex.filter_text_style.sub('', content)
         content = Regex.filter_text_margin.sub('', content)
         content = Regex.filter_ptime_height.sub(rf'\1"{HTML.default_height}"\2', content)
+
+        # fix for old Typer file
         content = content.replace(" font-family:&quot;'Microsoft Uighur'&quot;; font-size:15pt;", '')
         content = content.replace(' style=""', '')
 

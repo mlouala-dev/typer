@@ -23,7 +23,8 @@ and `FIXME` to signal improvements / errors
   - wave
 
 #### How to run tests : 
-* install and run the typer.py core script, a simple demo file is provided. 
+* install and run the typer.py core script, a simple demo file is provided.
+* install test deps and run: `pytest`
 * You can use `DB Browser for SQLite` to edit the databases, [download here](https://sqlitebrowser.org/blog/version-3-12-2-released/) 
 
 
