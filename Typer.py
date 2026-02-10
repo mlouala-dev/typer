@@ -12,10 +12,11 @@ from PyQt6.QtCore import *
 
 from UI import QuranWorker, Editor
 from UI.HadithWorker import HadithSearch
-from UI.Dialogs import Settings, Navigator, GlobalSearch, Exporter, Jumper, LexiconView, TahsinDialog, TahsinMemory
+from UI.Dialogs import Settings, Navigator, GlobalSearch, Exporter, Jumper, LexiconView, TahsinDialog, TahsinMemory, GeminiProgressDialog
 from UI.Components import StatusBar, Summary, MainToolbar, SplashScreen, TextToolbar, TopicsBar, BreadCrumbs
 
 from tools import G, PDF, Audio, S, T
+from tools.styles import Styles
 from tools.AI import GeminiGeneration
 
 # Exception catch for Qt
@@ -39,9 +40,15 @@ sys.excepthook = except_hook
 
 class TyperWIN(QMainWindow):
     """
-    The main window's class
+    The main application window for Typer.
+
+    This class manages the main UI layout, menus, toolbars, and coordinates
+    interactions between the text editor, PDF viewer, and various helper dialogs
+    (Quran, Hadith, Lexicon, etc.). It handles project file operations (load, save),
+    settings management, and global application state.
     """
     ai_generation_done = pyqtSignal(str)
+    ai_generation_progress = pyqtSignal(int, int, str)
     _file: str
     _version = G.__ver__
     _variant = ''
@@ -50,6 +57,13 @@ class TyperWIN(QMainWindow):
     modified = set()    # a list of all the modified page
 
     def __init__(self):
+        """
+        Initializes the main window.
+
+        Sets up the splash screen, loads resources, initializes UI components
+        (Editor, Viewer, Summary, etc.), registers shortcuts, builds the menu bar,
+        and loads global settings and the initial project if applicable.
+        """
         super().__init__()
         _splash = SplashScreen(self, title=f'{self._variant} v{self._version}')
         _splash.show()
@@ -62,33 +76,46 @@ class TyperWIN(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, True)
         # self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        _splash.progress(7, "Loading settings...")
+        _splash.progress(7, G.tr('typer.splash.loading_settings'))
         self._file = None
-
         self.page_nb = 0
         self.undo_stack = QUndoStack(self)
         self.undo_stack.setUndoLimit(1000)
         self._ai_generation_mutex = QMutex()
         self.ai_generation_done.connect(self._apply_ai_generation)
+        self.ai_generation_progress.connect(self._update_ai_generation_progress)
+        self._ai_progress_dialog = None
+        self._ai_progress_snippets = []
+        self._ai_generation_jobs = []
+        self._ai_generation_cancelled = False
 
-        _splash.progress(10, "Loading Hadith Database...")
+        _splash.progress(10, G.tr('typer.splash.loading_hadith_db'))
         self.container = QWidget(self)
         self.summary_view = Summary(self)
         G.SHORTCUT['bookmark'].register(self, partial(self.toggleWidgetDisplay, self.summary_view))
         self.typer = Editor.Typer(self)
         self.font_propagate.append(self.typer.initFormatting)
 
-        G.SHORTCUT['bold'].register(self)
-        G.SHORTCUT['italic'].register(self)
-        G.SHORTCUT['underline'].register(self)
-        G.SHORTCUT['h1'].register(self)
-        G.SHORTCUT['h2'].register(self)
-        G.SHORTCUT['h3'].register(self)
-        G.SHORTCUT['h4'].register(self)
-        G.SHORTCUT['aleft'].register(self)
-        G.SHORTCUT['acenter'].register(self)
-        G.SHORTCUT['aright'].register(self)
-        G.SHORTCUT['ajustify'].register(self)
+        G.SHORTCUT['bold'].register(self, self.formatBold)
+        G.SHORTCUT['italic'].register(self, self.formatItalic)
+        G.SHORTCUT['underline'].register(self, self.formatUnderline)
+        G.SHORTCUT['strike'].register(self, self.formatStrike)
+        G.SHORTCUT['clear_format'].register(self, self.formatClear)
+        G.SHORTCUT['h1'].register(self, partial(self.formatHeading, Styles.Header))
+        G.SHORTCUT['h2'].register(self, partial(self.formatHeading, Styles.Title))
+        G.SHORTCUT['h3'].register(self, partial(self.formatHeading, Styles.Subtitle))
+        G.SHORTCUT['h4'].register(self, partial(self.formatHeading, None))
+        G.SHORTCUT['aleft'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignLeft))
+        G.SHORTCUT['acenter'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignCenter))
+        G.SHORTCUT['aright'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignRight))
+        G.SHORTCUT['ajustify'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignJustify))
+        G.SHORTCUT['indent'].register(self, partial(self.formatIndent, 1))
+        G.SHORTCUT['outdent'].register(self, partial(self.formatIndent, -1))
+        G.SHORTCUT['list_bullet'].register(self, partial(self.formatList, QTextListFormat.Style.ListDisc))
+        G.SHORTCUT['list_number'].register(self, partial(self.formatList, QTextListFormat.Style.ListDecimal))
+        G.SHORTCUT['zoom_in'].register(self, partial(self.formatZoom, 1))
+        G.SHORTCUT['zoom_out'].register(self, partial(self.formatZoom, -1))
+        G.SHORTCUT['zoom_reset'].register(self, self.formatZoomReset)
 
         self.viewer = PDF.Viewer(self)
         self.topic_display = TopicsBar(self)
@@ -100,14 +127,14 @@ class TyperWIN(QMainWindow):
         self.viewer_frame = PDF.ViewerFrame(self.viewer, self.topic_display)
         G.SHORTCUT['viewer'].register(self, partial(self.toggleWidgetDisplay, self.viewer_frame))
 
-        _splash.progress(15, "Loading Hadith Database...")
+        _splash.progress(15, G.tr('typer.splash.loading_hadith_db'))
         self.hadith_dialog = HadithSearch()
         G.SHORTCUT['hadith_search'].register(self, self.hadithDialog)
 
-        _splash.progress(45, "Loading QuranQuote...")
+        _splash.progress(45, G.tr('typer.splash.loading_quran_quote'))
         self.quran_quote = QuranWorker.QuranQuote(self)
 
-        _splash.progress(50, "Loading QuranSearch...")
+        _splash.progress(50, G.tr('typer.splash.loading_quran_search'))
         self.quran_search = QuranWorker.QuranSearch(self)
         G.SHORTCUT['quran_search'].register(self, self.quran_search.show)
 
@@ -118,13 +145,15 @@ class TyperWIN(QMainWindow):
         ])
 
         self.find_dialog = GlobalSearch(self)
+        self.find_dialog.bookUpdated.connect(self.applyBookUpdate)
         G.SHORTCUT['find'].register(self, self.find_dialog.show)
+        G.SHORTCUT['book_search'].register(self, self.find_dialog.show)
         self.font_propagate.append(self.find_dialog.propagateFont)
 
         self.settings_dialog = Settings(self, self.typer)
         G.SHORTCUT['settings'].register(self, self.settings_dialog.show)
 
-        _splash.progress(53, "Loading Additional Dialogs...")
+        _splash.progress(53, G.tr('typer.splash.loading_additional_dialogs'))
         self.navigator = Navigator(self)
         G.SHORTCUT['navigator'].register(self, self.navigatorDialog)
         self.lexicon = LexiconView(self)
@@ -160,16 +189,18 @@ class TyperWIN(QMainWindow):
         G.SHORTCUT['html'].register(self, self.exportHTMLDialog)
         G.SHORTCUT['quran_insert'].register(self, self.QuranDialog)
 
+
         self.toolbar = MainToolbar(self)
         self.text_toolbar = TextToolbar(self)
         self.breadcrumbs = BreadCrumbs(self)
         self.breadcrumbs.setHidden(True)
 
-        _splash.progress(55, "Loading UI Window Title...")
+        self.buildMenuBar()
+        _splash.progress(55, G.tr('typer.splash.loading_window_title'))
         # self.window_title = TitleBar(self)
         # self.font_propagate.append(self.window_title.propagateFont)
 
-        _splash.progress(60, "Loading UI Main Layout...")
+        _splash.progress(60, G.tr('typer.splash.loading_main_layout'))
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.insertWidget(0, self.viewer_frame)
         self.splitter.addWidget(self.typer)
@@ -178,12 +209,12 @@ class TyperWIN(QMainWindow):
         self.splitter.setStretchFactor(1, 2)
         self.splitter.setStretchFactor(2, 20)
 
-        _splash.progress(65, "Loading UI Status Bar...")
+        _splash.progress(65, G.tr('typer.splash.loading_status_bar'))
         self.statusbar = StatusBar()
 
         self.font_propagate.append(self.statusbar.propagateFont)
 
-        _splash.progress(70, "Loading Audio Recorder...")
+        _splash.progress(70, G.tr('typer.splash.loading_audio_recorder'))
         self.audio_recorder = Audio.AudioWorker()
         self.recording = False
 
@@ -205,7 +236,7 @@ class TyperWIN(QMainWindow):
         self.setCentralWidget(self.container)
         self.setBaseSize(600, 800)
 
-        _splash.progress(75, "Loading global settings...")
+        _splash.progress(75, G.tr('typer.splash.loading_global_settings'))
         S.GLOBAL.loaded.connect(self.refreshUI)
         S.GLOBAL.loadSettings()
         S.GLOBAL.step.connect(self.statusbar.updateStatus)
@@ -214,7 +245,7 @@ class TyperWIN(QMainWindow):
         S.LOCAL.pageChanged.connect(self.changePage)
         S.LOCAL.pageChanged.connect(self.viewer.load_page)
         # S.LOCAL.pageChanged.connect(self.refreshTahsin)
-        S.LOCAL.pageChanged.connect(lambda x: self.viewer_frame.setWindowTitle(f'Page {x}'))
+        S.LOCAL.pageChanged.connect(lambda x: self.viewer_frame.setWindowTitle(G.tr('typer.window.page_title', page=x)))
 
         self.modified.clear()
 
@@ -223,19 +254,22 @@ class TyperWIN(QMainWindow):
             self.toolbar.buttons['book_jumper'].setEnabled(False)
 
         # additional books data (for other variants)
-        _splash.progress(85, "Loading Quran's database...")
+        _splash.progress(85, G.tr('typer.splash.loading_quran_db'))
 
         with G.SQLConnection('quran.db') as db:
             self.quran_quote.init_db(db)
-            _splash.progress(95, "Init Quran's widget...")
+            _splash.progress(95, G.tr('typer.splash.init_quran_widget'))
 
-        _splash.progress(95, "Quran loaded, final checkups...")
+        _splash.progress(95, G.tr('typer.splash.quran_loaded'))
         if S.GLOBAL.audio_input_device not in G.audio_input_devices_names:
             QMessageBox.critical(
                 None,
-                "Device not found",
-                f"""<b>Audio input device '{S.GLOBAL.audio_input_device}' not found</b>, settings reverted to default : 
-                '{G.audio_input_devices_names[0]}'""",
+                G.tr('typer.error.device_not_found_title'),
+                G.tr(
+                    'typer.error.device_not_found_body',
+                    device=S.GLOBAL.audio_input_device,
+                    fallback=G.audio_input_devices_names[0]
+                ),
                 defaultButton=QMessageBox.StandardButton.Ok
             )
 
@@ -244,7 +278,7 @@ class TyperWIN(QMainWindow):
         self.toolbar.setVisible(S.GLOBAL.toolbar)
         self.text_toolbar.setVisible(S.GLOBAL.text_toolbar)
 
-        _splash.progress(100, 'Opening...')
+        _splash.progress(100, G.tr('typer.splash.opening'))
 
         _splash.deleteLater()
 
@@ -260,7 +294,7 @@ class TyperWIN(QMainWindow):
         self.audio_recorder.progress.connect(lambda x: self.statusbar.updateRecording(x))
         self.audio_recorder.finished.connect(lambda: S.POOL.start(Audio.AudioConverter(self.audio_recorder.filename)))
 
-        self.viewer.documentLoaded.connect(partial(self.statusbar.updateStatus, 100, "Reference Loaded"))
+        self.viewer.documentLoaded.connect(partial(self.statusbar.updateStatus, 100, G.tr('typer.status.reference_loaded')))
         self.exporter.PDF_exporter.progress.connect(self.statusbar.updateStatus)
 
         def insertReference(s, v):
@@ -283,7 +317,7 @@ class TyperWIN(QMainWindow):
         self.typer.contentChanged.connect(self.summary_view.updateSummaryHighLight)
         self.typer.cursorPositionChanged.connect(self.summary_view.updateSummaryHighLight)
         self.typer.blockSelectionChanged.connect(self.tahsin.cursorChanged)
-        self.setWindowTitle(f'{self._title} - v{G.__ver__}')
+        self.setWindowTitle(G.tr('typer.window.title', title=self._title, ver=G.__ver__))
 
         self.show()
         self.typer.setFocus()
@@ -301,14 +335,17 @@ class TyperWIN(QMainWindow):
 
     def newProjectDialog(self):
         """
-        Display dialog to create a new project
+        Opens a file dialog to create a new project file (.786).
+
+        If a file is selected, it initializes a new database structure for the project
+        and resets the UI state.
         """
 
         # markin file as saving
         self.statusbar.updateSavedState(1)
 
         # open new file dialog
-        dialog = self.defaultDialogContext('New Project', path=S.GLOBAL.default_path)
+        dialog = self.defaultDialogContext(G.tr('typer.dialog.new_project_title'), path=S.GLOBAL.default_path)
 
         if dialog.exec():
             filename = dialog.selectedFiles()
@@ -327,13 +364,16 @@ class TyperWIN(QMainWindow):
 
     def openProjectDialog(self):
         """
-        Display dialog to open an existing project
+        Opens a file dialog to select and open an existing project file.
+
+        Checks for unsaved changes before proceeding. If a file is selected,
+        it triggers the project loading process.
         """
         # we first make sure that changes has been saved
         if self.checkChanges():
 
             # creating the dialog
-            dialog = self.defaultDialogContext('Open a project',
+            dialog = self.defaultDialogContext(G.tr('typer.dialog.open_project_title'),
                                                path=S.GLOBAL.default_path,
                                                filemode=QFileDialog.FileMode.ExistingFile,
                                                acceptmode=QFileDialog.AcceptMode.AcceptOpen)
@@ -350,7 +390,13 @@ class TyperWIN(QMainWindow):
 
     def openProject(self, filename):
         """
-        Open a project
+        Loads a project from the specified filename.
+
+        Updates the status bar, loads local settings from the file, and populates
+        the editor with the project content.
+
+        Args:
+            filename (str): The absolute path to the project file.
         """
 
         # marking file as saving
@@ -358,11 +404,11 @@ class TyperWIN(QMainWindow):
 
         self._file = filename
 
-        self.updateStatus(30, 'Loading project')
+        self.updateStatus(30, G.tr('typer.status.loading_project'))
         S.LOCAL.loadSettings(self._file)
-        self.updateStatus(50, 'Loading settings')
+        self.updateStatus(50, G.tr('typer.status.loading_settings'))
         self.loadSettings()
-        self.updateStatus(85, 'Loading book')
+        self.updateStatus(85, G.tr('typer.status.loading_book'))
 
         self.loadProject()
         self.updateTitle()
@@ -372,12 +418,14 @@ class TyperWIN(QMainWindow):
 
     def loadProject(self):
         """
-        Load a project file
+        Populates the editor with content from the loaded project.
+
+        Loads the current page into the editor and updates the status bar.
+        Clears the modification flag.
         """
         # check if the current page exists in the book
         if self.page_nb in S.LOCAL.BOOK:
             self.typer.clear()
-
             self.typer.loadPage(self.page_nb)
 
             # rebuild the summary (F2)
@@ -385,15 +433,18 @@ class TyperWIN(QMainWindow):
 
         # flagging as not modified
         self.modified.clear()
-        self.statusbar.updateStatus(100, f"Book loaded from <i>'{self.getFilesName()}'</i>'")
+        self.statusbar.updateStatus(100, G.tr('typer.status.book_loaded', file=self.getFilesName()))
 
     def saveAsProject(self):
         """
-        Open the save dialog to get the filepath where we'll clone our project
+        Saves the current project to a new file.
+
+        Opens a save dialog to choose the new location, copies the current database
+        file to the new location, and then performs a save operation on the new file.
         """
 
         # querying new file's name
-        dialog = self.defaultDialogContext('Save Project As...', path=os.path.dirname(self._file))
+        dialog = self.defaultDialogContext(G.tr('typer.dialog.save_project_as_title'), path=os.path.dirname(self._file))
 
         if dialog.exec():
             new_file_path = dialog.selectedFiles()[0]
@@ -411,7 +462,11 @@ class TyperWIN(QMainWindow):
 
     def saveProject(self):
         """
-        Save current project and create a new file if needed
+        Saves the current state of the project to the active database file.
+
+        If no file is currently open, it prompts to create a new one.
+        Backs up the database, saves the current page content, saves all modified pages,
+        and persists UI settings.
         """
 
         # if file hasn't been saved yet : ask for file
@@ -436,22 +491,28 @@ class TyperWIN(QMainWindow):
 
         # final save process
         self.saveSettings()
-        self.statusbar.updateStatus(100, f"Book saved to <i>'{self.getFilesName()}'</i>'")
+        self.statusbar.updateStatus(100, G.tr('typer.status.book_saved', file=self.getFilesName()))
 
     # REFERENCE
 
     @G.log
     def goTo(self, page: int = None):
         """
-        Move to the given page
+        Navigates to a specific page in the document/PDF.
+
+        If `page` is not provided, opens an input dialog to ask the user for the page number.
+        Updates the local page state and the PDF viewer.
+
+        Args:
+            page (int, optional): The target page number (0-indexed). Defaults to None.
         """
 
         # If no page is specified then ask where we want to go
         if page is None:
             page, ok = QInputDialog.getInt(
                 self,
-                "Go to page ?",
-                "Page :",
+                G.tr('typer.dialog.go_to_page_title'),
+                G.tr('typer.dialog.go_to_page_label'),
                 value=self.page_nb,
                 min=0,
                 max=self.viewer.doc.page_count - 1
@@ -471,9 +532,15 @@ class TyperWIN(QMainWindow):
     @G.log
     def goToReference(self, s, v, cmd=''):
         """
-        Working with the Quran, we ignore the first two parameters which come from QuranWorker.QuranQuote
-        and are not used here.
-        :param cmd: with format  int:int
+        Navigates to a specific Quranic reference in the PDF.
+
+        Uses the Quran database to find the page number corresponding to the
+        surat and verse, then loads that page in the viewer.
+
+        Args:
+            s (int|str): Surat number (unused directly if cmd is provided).
+            v (int|str): Verse number (unused directly if cmd is provided).
+            cmd (str, optional): A string in "surat:verse" format. Defaults to ''.
         """
         with G.SQLConnection("quran.db") as db:
             # if the 'cmd' option isn't specified
@@ -495,14 +562,17 @@ class TyperWIN(QMainWindow):
 
     def loadReferenceDialog(self):
         """
-        Open a dialog to load a new reference (PDF)
+        Opens a file dialog to associate a PDF reference file with the current project.
+
+        If the project is not saved, prompts to save/create it first.
+        Upon selection, digests the PDF and reloads the reference view.
         """
         # if file hasn't been saved yet : ask for file
         if not S.LOCAL.db:
             res = QMessageBox.critical(
                 None,
-                "File's not saved",
-                "<b>File's not saved</b>, you need to save file first",
+                G.tr('typer.dialog.file_not_saved_title'),
+                G.tr('typer.dialog.file_not_saved_body'),
                 buttons=QMessageBox.StandardButton.Cancel,
                 defaultButton=QMessageBox.StandardButton.Ok
             )
@@ -512,10 +582,10 @@ class TyperWIN(QMainWindow):
 
             self.newProjectDialog()
 
-        dialog = QFileDialog(None, "Open a reference's PDF", S.GLOBAL.default_path)
+        dialog = QFileDialog(None, G.tr('typer.dialog.open_reference_title'), S.GLOBAL.default_path)
         dialog.setFileMode(dialog.FileMode.ExistingFile)
         dialog.setDefaultSuffix("pdf")
-        dialog.setNameFilter("PDF Files (*.pdf)")
+        dialog.setNameFilter(G.tr('typer.dialog.pdf_name_filter'))
         dialog.setAcceptMode(dialog.AcceptMode.AcceptOpen)
 
         if dialog.exec():
@@ -526,14 +596,17 @@ class TyperWIN(QMainWindow):
             self.saveProject()
             self.loadReference()
 
-            self.updateStatus(90, 'PDF Connected and Loaded')
+            self.updateStatus(90, G.tr('typer.status.pdf_connected_loaded'))
             self.viewer_frame.show()
             self.saveSettings()
 
     @G.log
     def loadReference(self):
         """
-        Load the current reference in settings
+        Loads the associated PDF reference into the viewer.
+
+        If a PDF is linked in the local settings, attempts to open it.
+        Handles errors if the file cannot be opened.
         """
 
         if S.LOCAL.PDF:
@@ -550,8 +623,8 @@ class TyperWIN(QMainWindow):
                 # if any error occurs
                 QMessageBox.critical(
                     None,
-                    "Typer - Can't open reference",
-                    f"<b>Can't open reference</b><br><i>{repr(e)}</i>",
+                    G.tr('typer.error.cant_open_reference_title'),
+                    G.tr('typer.error.cant_open_reference_body', error=repr(e)),
                 )
                 self.viewer_frame.hide()
                 return
@@ -564,7 +637,17 @@ class TyperWIN(QMainWindow):
     @G.log
     def changePage(self, page: int):
         """
-        Update the current page
+        Switches the active page in the editor.
+
+        Saves the current page content before switching.
+        Loads the content for the new page from the database.
+        Updates the status bar, breadcrumbs, and audio map.
+
+        Args:
+            page (int): The new page number to load.
+
+        Returns:
+            bool: True if the page change was successful (or if it proceeded).
         """
         # we first save the current page to book
         self.typer.disableAudioMap()
@@ -575,8 +658,8 @@ class TyperWIN(QMainWindow):
         elif self.page_nb != 0 and self.page_nb in S.LOCAL.BOOK:
             res = QMessageBox.warning(
                 None,
-                "Remove page",
-                "Page appears to be empty, remove from book ?",
+                G.tr('typer.dialog.remove_page_title'),
+                G.tr('typer.dialog.remove_page_body'),
                 buttons=QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Yes,
                 defaultButton=QMessageBox.StandardButton.Yes
             )
@@ -597,7 +680,6 @@ class TyperWIN(QMainWindow):
             self.topic_display.changePage(page)
 
         self.typer.clear()
-
         # load the current page if exists
         self.typer.loadPage(page)
 
@@ -615,7 +697,10 @@ class TyperWIN(QMainWindow):
     @G.log
     def loadSettings(self):
         """
-        Load current settings from current project
+        Applies local settings (per-project) to the UI.
+
+        Restores window geometry, widget visibility (summary, viewer),
+        and reloads the reference PDF if connected.
         """
 
         # we update the visual settings
@@ -633,9 +718,8 @@ class TyperWIN(QMainWindow):
             if len(S.LOCAL.BOOK) > 1:
                 QMessageBox.warning(
                     None,
-                    "Bad data",
-                    """<b>Inconsistent data</b>, the file isn't connected to it's reference but more than one
-                    page is filled, all data will be added to the first page.""",
+                    G.tr('typer.dialog.bad_data_title'),
+                    G.tr('typer.dialog.bad_data_body'),
                     defaultButton=QMessageBox.StandardButton.Ok
                 )
 
@@ -652,7 +736,9 @@ class TyperWIN(QMainWindow):
     @G.log
     def saveSettings(self):
         """
-        Save current settings and occurence list
+        Persists all project settings to the database.
+
+        Saves core settings, visual settings, and creates a backup of the database.
         """
         S.LOCAL.saveAllSettings()
 
@@ -664,7 +750,10 @@ class TyperWIN(QMainWindow):
     @G.log
     def saveVisibilitySettings(self):
         """
-        Only save the visibility settings of the UI, to make sure it's fast enough to be seamless
+        Saves only the UI visibility and geometry settings.
+
+        This is a lighter save operation intended for UI state changes (e.g., toggling panels)
+        to ensure a seamless user experience.
         """
         S.LOCAL.position = self.typer.textCursor().position()
         S.LOCAL.summary = self.summary_view.isVisible()
@@ -673,6 +762,12 @@ class TyperWIN(QMainWindow):
         S.LOCAL.saveVisualSettings()
 
     def propagateFont(self):
+        """
+        Updates the application font across all UI components.
+
+        Calls `propagateFont` on child widgets that support it to ensure consistency
+        when the global font setting changes.
+        """
         self.setFont(G.get_font())
         for fn in self.font_propagate:
             try:
@@ -681,14 +776,36 @@ class TyperWIN(QMainWindow):
                 pass
 
     def refreshUI(self):
+        """
+        Refreshes the entire UI to reflect changes in global settings.
+
+        Updates fonts, stylesheets, toolbar sizes, and menu texts.
+        """
         T.Regex.update()
         self.typer.document().setDefaultStyleSheet(T.QOperator.ApplyDefault.DocumentStyleSheet())
         self.propagateFont()
+        self.toolbar.applySize(getattr(S.GLOBAL, 'toolbar_size', self.toolbar.height()))
+        self.text_toolbar.applySize(getattr(S.GLOBAL, 'text_toolbar_size', self.text_toolbar.height()))
+        self.buildMenuBar()
         self.update()
 
     # OTHER
+    def applyBookUpdate(self, book: dict, current_page: int):
+        """
+        Apply bulk updates to the book and refresh the editor if needed.
+        """
+        if current_page in book:
+            self.typer.setHtml(book[current_page])
+
+        S.LOCAL.BOOK.update(book)
 
     def saveCurrentPage(self, page: int = -1):
+        """
+        Saves the content of the editor to the local book object in memory.
+
+        Args:
+            page (int, optional): The page number to save. Defaults to the current page (-1).
+        """
         if page < 0:
             page = self.page_nb if S.LOCAL.connected else 0
 
@@ -704,7 +821,10 @@ class TyperWIN(QMainWindow):
 
     def setModified(self):
         """
-        Update which page will need to be saved and marked as modified
+        Marks the current project as modified.
+
+        Compares the editor content with the stored content to determine modification status.
+        Updates the save button state and status bar indicator.
         """
 
         try:
@@ -731,8 +851,12 @@ class TyperWIN(QMainWindow):
     @G.log
     def createNewFile(self, filename):
         """
-        First creation of a new project database
-        :param filename: file's path
+        Initializes a new SQLite database for a project.
+
+        Creates the necessary tables (book, dict, topics) and inserts the initial page.
+
+        Args:
+            filename (str): The path to the new database file.
         """
 
         # if we reached this point, means that user confirmed overwrite of file
@@ -745,8 +869,8 @@ class TyperWIN(QMainWindow):
 
                 QMessageBox.critical(
                     None,
-                    "Typer - Can't override",
-                    "<b>Can't override file</b> : \n%s" % e.strerror,
+                    G.tr('typer.error.cant_override_title'),
+                    G.tr('typer.error.cant_override_body', error=e.strerror),
                 )
 
                 return
@@ -763,14 +887,17 @@ class TyperWIN(QMainWindow):
     @G.debug
     def checkChanges(self):
         """
-        Checking if changes has been done, returns true if everythin went fine
+        Checks for unsaved changes and prompts the user to save if necessary.
+
+        Returns:
+            bool: True if it's safe to proceed (changes saved or discarded), False if canceled.
         """
         # check the modified list
         if S.LOCAL.isModified():
             dialog = QMessageBox.critical(
                 None,
-                "Typer - changes not saved",
-                "<b>Changes not saved</b>, continue ?",
+                G.tr('typer.dialog.changes_not_saved_title'),
+                G.tr('typer.dialog.changes_not_saved_body'),
                 buttons=QMessageBox.StandardButton.Save | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
             )
 
@@ -786,8 +913,10 @@ class TyperWIN(QMainWindow):
 
     def recordAudio(self):
         """
-        Start or stop an audio record and insert a marker in the document
-        TODO: editable naming convention
+        Toggles audio recording.
+
+        Starts or stops the audio recorder. When starting, inserts an audio marker
+        into the text editor.
         """
 
         # if the current file is saved and
@@ -795,8 +924,8 @@ class TyperWIN(QMainWindow):
             if len(S.LOCAL.filename):
                 filename = os.path.splitext(os.path.basename(S.LOCAL.filename))[0]
             else:
-                filename = 'untitled'
-            self.updateStatus(0, 'Start recording')
+                filename = G.tr('typer.file.untitled_lower')
+            self.updateStatus(0, G.tr('typer.status.start_recording'))
 
             # we define the audio file's name
             epoch_time = str(time.time()).replace('.', '_')
@@ -815,7 +944,7 @@ class TyperWIN(QMainWindow):
 
         # otherwise if it's already in record mode, we stop
         elif self.recording:
-            self.updateStatus(0, 'Record Stopped')
+            self.updateStatus(0, G.tr('typer.status.record_stopped'))
             self.audio_recorder.stop()
 
         # else (means we aren't recording AND file is'nt saved
@@ -827,23 +956,33 @@ class TyperWIN(QMainWindow):
 
     def getFilesName(self):
         """
-        Returns the nice name of the currently opened file or 'Untitled'
-        :return:
+        Returns the display name of the current file.
+
+        Returns:
+            str: The filename without extension, or "Untitled".
         """
         if self._file:
             # getting the name of the file without ext
             return os.path.splitext(os.path.split(self._file)[1])[0]
 
         else:
-            return 'Untitled'
+            return G.tr('typer.file.untitled')
 
     def openTahsin(self):
+        """
+        Opens the Tahsin (AI correction/improvement) dialog.
+
+        Saves the current page before opening.
+        """
         self.saveCurrentPage()
 
         self.tahsin.show()
         self.refreshTahsin()
 
     def refreshTahsin(self):
+        """
+        Refreshes the content in the Tahsin dialog if it is visible.
+        """
         if self.tahsin.isVisible() and not self.tahsin.refreshing:
             self.tahsin.refreshing = True
             self.tahsin.doc = self.typer.document()
@@ -854,7 +993,9 @@ class TyperWIN(QMainWindow):
 
     def exportPDFDialog(self):
         """
-        Preparing the PDF export
+        Opens the PDF export dialog.
+
+        Passes necessary references (typer, viewer) to the exporter.
         """
 
         # We forward all wanted settings to the TyperExport module
@@ -867,13 +1008,19 @@ class TyperWIN(QMainWindow):
         self.exporter.show()
 
     def exportHTMLDialog(self):
+        """
+        Exports the entire book to a single HTML file.
+
+        Opens a file dialog to choose the destination, then iterates through all pages
+        and appends their content to the file.
+        """
         import re
-        dialog = QFileDialog(None, 'Export to HTML', S.GLOBAL.default_path)
+        dialog = QFileDialog(None, G.tr('typer.dialog.export_html_title'), S.GLOBAL.default_path)
 
         # we define some defaults settings used by all our file dialogs
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
         dialog.setDefaultSuffix('html')
-        dialog.setNameFilter(f"HTML Files (*.html)")
+        dialog.setNameFilter(G.tr('typer.dialog.html_name_filter'))
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
 
         if dialog.exec():
@@ -888,7 +1035,7 @@ class TyperWIN(QMainWindow):
 
             with open(filename, 'a', encoding='utf-8') as f:
                 for page in S.LOCAL.BOOK:
-                    self.updateStatus(int(p), f'Page {page} exported')
+                    self.updateStatus(int(p), G.tr('typer.status.page_exported', page=page))
                     content = S.LOCAL.BOOK[page].body
                     content = re.sub('<img.*?>', '', content)
                     content = content.replace('text-indent:10px;', '')
@@ -898,13 +1045,18 @@ class TyperWIN(QMainWindow):
 
     def navigatorDialog(self):
         """
-        A simple function which prepare the Navigator
+        Opens the Navigator dialog to browse the document structure.
         """
         self.navigator = Navigator(self)
         self.navigator.buildMap()
         self.navigator.show()
 
     def lexiconDialog(self):
+        """
+        Opens the Lexicon dialog.
+
+        If text is selected in the editor, it automatically searches for it in the lexicon.
+        """
         sel = self.typer.textCursor().selectedText()
         if len(sel):
             self.lexicon.search(T.Arabic.clean(sel))
@@ -912,6 +1064,11 @@ class TyperWIN(QMainWindow):
         self.lexicon.show()
 
     def hadithDialog(self):
+        """
+        Opens the Hadith search dialog.
+
+        If text is selected, it pre-fills the search field.
+        """
         sel = self.typer.textCursor().selectedText()
         if len(sel):
             self.hadith_dialog.search_field.setText(T.Arabic.clean(sel))
@@ -921,7 +1078,7 @@ class TyperWIN(QMainWindow):
 
     def QuranDialog(self):
         """
-        Function to open the Quran Insert / Jump dialog
+        Opens the Quran quote/insert dialog.
         """
 
         # making sure the quran db is connected
@@ -931,7 +1088,10 @@ class TyperWIN(QMainWindow):
 
     def toggleWidgetDisplay(self, widget: QWidget):
         """
-        Show / Hide the given widget
+        Toggles the visibility of a specific widget (e.g., Viewer, Summary).
+
+        Args:
+            widget (QWidget): The widget to toggle.
         """
         if widget == self.viewer_frame and S.LOCAL.PDF or widget != self.viewer_frame:
             # toggle visibility
@@ -942,13 +1102,19 @@ class TyperWIN(QMainWindow):
 
     def currentCursor(self) -> QTextCursor:
         """
-        Get the current cursor from the document
+        Returns the current text cursor from the editor.
+
+        Returns:
+            QTextCursor: The active cursor.
         """
         return self.typer.textCursor()
 
     def updateTextCursor(self, line: int):
         """
-        Update the document and move to the wanted line
+        Moves the editor cursor to a specific line number.
+
+        Args:
+            line (int): The target line number.
         """
         tc = QTextCursor(self.typer.document().findBlockByLineNumber(line))
         tc.movePosition(tc.MoveOperation.EndOfBlock)
@@ -959,24 +1125,234 @@ class TyperWIN(QMainWindow):
     @G.debug
     def updateStatus(self, val=0, msg=''):
         """
-        Update the statusbar
-        :param val: Progress value
-        :param msg: Message (additional)
+        Updates the status bar with progress and a message.
+
+        Args:
+            val (int, optional): Progress value (0-100). Defaults to 0.
+            msg (str, optional): Status message. Defaults to ''.
         """
         self.statusbar.updateStatus(val, msg)
 
     def updateTitle(self):
         """
-        Update the titleBar with the file's name and variant
+        Updates the main window title to show the current filename and version.
         """
 
-        self.setWindowTitle(f'{self.getFilesName()} - {self._title} v{G.__ver__}')
+        self.setWindowTitle(G.tr('typer.window.title_with_file', file=self.getFilesName(), title=self._title, ver=G.__ver__))
+
+    def updateShortcutTexts(self):
+        """
+        Updates the text and tooltips of all registered shortcuts.
+
+        This is useful when the language changes or shortcuts are reconfigured.
+        """
+        shortcut_names = [
+            'new', 'open', 'save', 'saveas', 'ref',
+            'tahsin', 'refresh_tahsin',
+            'find', 'navigator', 'listen', 'note',
+            'pdf', 'html', 'viewer', 'settings', 'lexicon', 'bookmark',
+            'quran_search', 'quran_insert', 'book_search', 'book_jumper', 'hadith_search',
+            'bold', 'italic', 'underline', 'strike', 'clear_format',
+            'h1', 'h2', 'h3', 'h4',
+            'aleft', 'acenter', 'aright', 'ajustify',
+            'indent', 'outdent', 'list_bullet', 'list_number',
+            'zoom_in', 'zoom_out', 'zoom_reset'
+        ]
+
+        for name in shortcut_names:
+            action = G.SHORTCUT[name]
+            base = G.tr(f'shortcut.{name}')
+            if action._shortcut:
+                text = f'{base} ({action._shortcut})'
+            else:
+                text = base
+            action.hint = text
+            action.setToolTip(text)
+            action.setText(text)
+
+        for name, button in self.toolbar.buttons.items():
+            if name in G.SHORTCUT:
+                button.setToolTip(G.SHORTCUT[name].text())
+
+        for name, button in self.text_toolbar.buttons.items():
+            if name in G.SHORTCUT:
+                button.setToolTip(G.SHORTCUT[name].text())
+
+    def formatBold(self):
+        self.typer.applyStyle(lambda x: x.bold(), lambda y: y.setBold)
+
+    def formatItalic(self):
+        self.typer.applyStyle(lambda x: x.italic(), lambda y: y.setItalic)
+
+    def formatUnderline(self):
+        self.typer.applyStyle(lambda x: x.underline(), lambda y: y.setUnderline)
+
+    def formatStrike(self):
+        self.typer.applyStyle(lambda x: x.strikeOut(), lambda y: y.setStrikeOut)
+
+    def formatClear(self):
+        self.typer.clearFormatting()
+        self.typer.contentChanged.emit()
+
+    def formatHeading(self, style):
+        self.typer.applyOverallBlock(partial(self.typer.toggleFormat, style))
+        self.typer.contentChanged.emit()
+
+    def formatAlign(self, alignment: Qt.AlignmentFlag):
+        self.typer.applyAlignment(alignment)
+
+    def formatIndent(self, direction: int):
+        self.typer.applyOverallBlock(partial(self.typer.offsetIndent, direction))
+
+    def formatList(self, list_style: QTextListFormat.Style):
+        self.typer.applyListStyle(list_style)
+
+    def formatZoom(self, direction: int):
+        self.typer.zoom(direction)
+
+    def formatZoomReset(self):
+        self.typer.zoom_to(S.GLOBAL.defaults['font_size'])
+
+    def buildMenuBar(self):
+        """
+        Constructs the main menu bar with all available actions and submenus.
+        """
+        menu_bar = self.menuBar()
+        menu_bar.clear()
+        self.updateShortcutTexts()
+
+        def add_actions(menu: QMenu, *items: str):
+            for item in items:
+                if item == '-':
+                    menu.addSeparator()
+                    continue
+                menu.addAction(G.SHORTCUT[item])
+
+        project_menu = menu_bar.addMenu(G.tr('menu.project'))
+        add_actions(project_menu, 'new', 'open', 'save', 'saveas', '-', 'ref')
+
+        export_menu = menu_bar.addMenu(G.tr('menu.export'))
+        add_actions(export_menu, 'pdf', 'html')
+
+        edit_menu = menu_bar.addMenu(G.tr('menu.edit'))
+        add_actions(edit_menu, 'find', 'book_search', 'note')
+
+        format_menu = menu_bar.addMenu(G.tr('menu.format'))
+        format_text_menu = format_menu.addMenu(G.tr('menu.format_text'))
+        add_actions(format_text_menu, 'bold', 'italic', 'underline', 'strike', '-', 'clear_format')
+
+        format_heading_menu = format_menu.addMenu(G.tr('menu.format_headings'))
+        add_actions(format_heading_menu, 'h1', 'h2', 'h3', 'h4')
+
+        format_paragraph_menu = format_menu.addMenu(G.tr('menu.format_paragraph'))
+        add_actions(format_paragraph_menu, 'aleft', 'acenter', 'aright', 'ajustify', '-', 'indent', 'outdent')
+
+        format_list_menu = format_menu.addMenu(G.tr('menu.format_list'))
+        add_actions(format_list_menu, 'list_bullet', 'list_number')
+
+        format_zoom_menu = format_menu.addMenu(G.tr('menu.format_zoom'))
+        add_actions(format_zoom_menu, 'zoom_in', 'zoom_out', 'zoom_reset')
+
+        view_menu = menu_bar.addMenu(G.tr('menu.view'))
+        add_actions(view_menu, 'viewer', 'bookmark', 'navigator')
+
+        tools_menu = menu_bar.addMenu(G.tr('menu.tools'))
+        add_actions(
+            tools_menu,
+            'listen', 'tahsin', 'refresh_tahsin', '-',
+            'hadith_search', 'lexicon', 'book_jumper', '-',
+            'quran_search', 'quran_insert'
+        )
+
+        settings_menu = menu_bar.addMenu(G.tr('menu.settings'))
+        add_actions(settings_menu, 'settings')
 
     def _apply_ai_generation(self, html: str):
+        """
+        Callback to insert AI-generated HTML content into the editor.
+
+        Args:
+            html (str): The HTML content to insert.
+        """
         self.typer.textCursor().insertHtml(html)
         S.LOCAL.BOOK.setModified(S.LOCAL.page)
         S.LOCAL.BOOK.savePage(S.LOCAL.page)
         self.setModified()
+
+        if self._ai_progress_dialog is not None:
+            self._ai_progress_dialog.markDone()
+        self._ai_generation_jobs.clear()
+
+    def _update_ai_generation_progress(self, completed: int, total: int, snippet: str):
+        """Update Gemini progress dialog from worker callbacks."""
+        if self._ai_progress_dialog is not None:
+            self._ai_progress_dialog.updateProgress(completed, total, snippet)
+
+    @staticmethod
+    def _ai_snippet_from_html(html: str, max_len: int = 90) -> str:
+        """Extract a short plain-text snippet from HTML."""
+        doc = QTextDocument()
+        doc.setHtml(html)
+        text = ' '.join(doc.toPlainText().split())
+        if len(text) > max_len:
+            return text[:max_len - 3].rstrip() + '...'
+        return text
+
+    def _cancel_ai_generation(self):
+        """Cancel all running Gemini tasks and close progress dialog."""
+        self._ai_generation_cancelled = True
+        for job in self._ai_generation_jobs:
+            try:
+                job.terminate = True
+            except Exception:
+                pass
+        self._ai_generation_jobs.clear()
+        if self._ai_progress_dialog is not None:
+            self._ai_progress_dialog.close()
+
+    def _run_ai_generation(self, parts):
+        """Create Gemini jobs without blocking the UI."""
+        if self._ai_generation_cancelled:
+            return
+
+        def callback(place, response=None):
+            done = False
+            final_html = ''
+            with QMutexLocker(self._ai_generation_mutex):
+                if self._ai_generation_cancelled:
+                    return
+                if response is not None:
+                    self.AI_Generation[place] = response
+
+                self.AI_Generation_count += 1
+                snippet = ''
+                if 0 <= place < len(self._ai_progress_snippets):
+                    snippet = self._ai_progress_snippets[place]
+                self.ai_generation_progress.emit(self.AI_Generation_count, len(parts), snippet)
+
+                if self.AI_Generation_count == len(parts):
+                    done = True
+                    final_html = ''.join(self.AI_Generation)
+
+            if done:
+                self.ai_generation_done.emit(final_html)
+
+        for i, html_part in enumerate(parts):
+            if self._ai_generation_cancelled:
+                break
+
+            payload = dict(
+                step=i,
+                parts=parts,
+                html_part=html_part
+            )
+
+            generator = GeminiGeneration(payload, callback)
+            self._ai_generation_jobs.append(generator)
+            S.POOL.start(generator)
+
+            if i % 5 == 0:
+                QCoreApplication.processEvents()
 
     @staticmethod
     def defaultDialogContext(title='',
@@ -984,25 +1360,32 @@ class TyperWIN(QMainWindow):
                              filemode=QFileDialog.FileMode.AnyFile,
                              acceptmode=QFileDialog.AcceptMode.AcceptSave) -> QFileDialog:
         """
-        Returns a dialog with the default we use, file ext, file mode, etc..
-        :param title: the dialog's title
-        :param path: the dialog's default start path
-        :param filemode: dialog's filemode, Any or Existing
-        :param acceptmode: specify which buttons displayed
-        :return: a QFileDialog widget
+        Creates a configured QFileDialog with default settings for the application.
+
+        Args:
+            title (str): Dialog title.
+            path (str): Initial directory.
+            filemode (QFileDialog.FileMode): File selection mode.
+            acceptmode (QFileDialog.AcceptMode): Accept mode (Save/Open).
+
+        Returns:
+            QFileDialog: The configured dialog instance.
         """
         dialog = QFileDialog(None, title, path)
 
         # we define some defaults settings used by all our file dialogs
         dialog.setFileMode(filemode)
         dialog.setDefaultSuffix(G.__ext__)
-        dialog.setNameFilter(f"Typer Files (*.{G.__ext__});;All files (*.*)")
+        dialog.setNameFilter(G.tr('typer.dialog.typer_files_filter', ext=G.__ext__))
         dialog.setAcceptMode(acceptmode)
 
         return dialog
 
     @G.debug
     def bakeGeometry(self):
+        """
+        Saves the current window geometry and state (maximized) to local settings.
+        """
         if not self.isMaximized():
             geo = self.geometry()
             S.LOCAL.geometry = (geo.left(), geo.top(), geo.width(), geo.height())
@@ -1020,6 +1403,12 @@ class TyperWIN(QMainWindow):
             )
 
     def dockViewer(self, state: bool):
+        """
+        Docks or undocks the PDF viewer widget.
+
+        Args:
+            state (bool): True to dock (embed in splitter), False to undock (floating window).
+        """
         self.viewer_frame.hide()
         self.viewer_frame.docked = state
 
@@ -1034,8 +1423,9 @@ class TyperWIN(QMainWindow):
 
     def applicationStateChanged(self, state) -> None:
         """
-        Catch the app state changed
-        :param state: app state either focusOut (state=2) or focusIn (state=4)
+        Handles application state changes (e.g., focus in/out).
+
+        Ensures floating widgets are raised when the app regains focus.
         """
         # if focusIn we force the external widgets to also be raised
         if state == Qt.ApplicationState.ApplicationActive and S.LOCAL.viewer_external and S.LOCAL.viewer:
@@ -1044,6 +1434,9 @@ class TyperWIN(QMainWindow):
 
     # INHERIT
     def showMaximized(self):
+        """
+        Overrides showMaximized to save geometry before maximizing.
+        """
         # saving geometry state before maxizing
         self.bakeGeometry()
         super(TyperWIN, self).showMaximized()
@@ -1052,9 +1445,9 @@ class TyperWIN(QMainWindow):
 
     def keyPressEvent(self, e: QKeyEvent):
         """
-        Handle the key pressed in the main UI, forwards some to the document editor,
-        and receive some from the document editor
-        ! Some of these shortcut are handled by the MainComponents.Toolbar widget
+        Handles global key press events.
+
+        Intercepts specific shortcuts (like navigation, AI generation) before they reach child widgets.
         """
 
         # we get the status of Ctrl Alt or Shift, etc
@@ -1073,42 +1466,27 @@ class TyperWIN(QMainWindow):
             parts = GeminiGeneration.hadith_html_splitter.split(raw_html)
             self.AI_Generation = ['' for p in parts]
             self.AI_Generation_count = 0
-            
-            def callback(place, response=None):
-                done = False
-                final_html = ''
-                with QMutexLocker(self._ai_generation_mutex):
-                    if response is not None:
-                        self.AI_Generation[place] = response
+            self._ai_generation_cancelled = False
+            self._ai_generation_jobs = []
 
-                    self.AI_Generation_count += 1
-                    print(f'AI processing ({self.AI_Generation_count})...')
-
-                    if self.AI_Generation_count == len(parts):
-                        done = True
-                        final_html = ''.join(self.AI_Generation)
-
-                if done:
-                    print("======================")
-                    print("AI generation finished")
-                    print("======================")
-                    self.ai_generation_done.emit(final_html)
-            
-            for i, html_part in enumerate(parts):
-                payload = dict(
-                    step=i,
-                    parts=parts,
-                    html_part=html_part
-                )
+            self._ai_progress_snippets = [self._ai_snippet_from_html(p) for p in parts]
+            if self._ai_progress_dialog is None:
+                self._ai_progress_dialog = GeminiProgressDialog(self)
+                self._ai_progress_dialog.cancelRequested.connect(self._cancel_ai_generation)
                 
-                generator = GeminiGeneration(payload, callback)
-                S.POOL.start(generator)
-            
-            # while self.AI_Generation_count < len(parts):
-            #     time.sleep(1)
-            #     print(f'waiting for final answer... {self.AI_Generation_count}/{len(parts)}')
-            
-            # self.typer.textCursor().insertHtml(self.AI_Generation)
+            self._ai_progress_dialog.reset(len(parts))
+            self._ai_progress_dialog.show()
+            self._ai_progress_dialog.raise_()
+            self._ai_progress_dialog.activateWindow()
+            self.ai_generation_progress.emit(0, len(parts), '')
+            QCoreApplication.processEvents()
+            QTimer.singleShot(0, lambda p=parts: self._run_ai_generation(p))
+        
+        # while self.AI_Generation_count < len(parts):
+        #     time.sleep(1)
+        #     print(f'waiting for final answer... {self.AI_Generation_count}/{len(parts)}')
+        
+        # self.typer.textCursor().insertHtml(self.AI_Generation)
 
         # Override the page_up and page_down to switch between project's pages
         elif e.key() == Qt.Key.Key_PageUp and S.LOCAL.BOOK:
@@ -1127,7 +1505,11 @@ class TyperWIN(QMainWindow):
                 keys = [i for i in S.LOCAL.BOOK if i > self.viewer.current_page]
                 target = keys[0] if len(keys) else self.viewer.current_page
             else:
-                target = min(self.viewer.current_page + 1, self.viewer.doc.page_count - 1)
+                if self.viewer.doc:
+                    max_page = self.viewer.doc.page_count - 1
+                else:
+                    max_page = S.LOCAL.BOOK.maxPageNumber()
+                target = min(self.viewer.current_page + 1, max_page)
 
             S.LOCAL.page = target
 
@@ -1136,7 +1518,10 @@ class TyperWIN(QMainWindow):
 
     def closeEvent(self, e: QCloseEvent) -> None:
         """
-        Preventing the app to close if not saved
+        Handles the window close event.
+
+        Checks for unsaved changes, saves settings, cleans up resources (PDF, temp files),
+        and waits for background threads to finish.
         """
 
         if S.LOCAL.isModified() or (len(self.typer.toPlainText()) and not len(S.LOCAL.BOOK)):
@@ -1144,8 +1529,8 @@ class TyperWIN(QMainWindow):
             # we display a dialog to ask user choice
             res = QMessageBox.warning(
                 None,
-                "File's not saved",
-                "<b>File's not saved</b>, would you like to save before closing ?",
+                G.tr('typer.dialog.file_not_saved_title'),
+                G.tr('typer.dialog.file_not_saved_close_body'),
                 buttons=QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Save,
                 defaultButton=QMessageBox.StandardButton.Save
             )
@@ -1158,11 +1543,11 @@ class TyperWIN(QMainWindow):
                 e.ignore()
                 return
 
-        self.updateStatus(20, 'Saving geometry...')
+        self.updateStatus(20, G.tr('typer.status.saving_geometry'))
         self.bakeGeometry()
         S.LOCAL.saveVisualSettings()
 
-        self.updateStatus(30, 'Closing elements...')
+        self.updateStatus(30, G.tr('typer.status.closing_elements'))
         if S.LOCAL.viewer_external:
             self.viewer_frame.close()
 
@@ -1180,7 +1565,7 @@ class TyperWIN(QMainWindow):
         if self.hadith_dialog.isVisible():
             self.hadith_dialog.close()
 
-        self.updateStatus(80, 'Abording tasks...')
+        self.updateStatus(80, G.tr('typer.status.abording_tasks'))
         S.POOL.clear()
         S.POOL.waitForDone()
 

@@ -1,8 +1,18 @@
 # بسم الله الرحمان الرحيم
 """
-the main tool function defining core functions used in the whole script
-and reference variables
-and the logging system
+Global helpers, shared state, and app-wide utilities for Typer.
+
+This module centralizes:
+- App metadata and configuration defaults.
+- Path helpers for resources, languages, and app data.
+- Language loading and translation helpers.
+- Resource loaders (icons, pixmaps, databases).
+- Audio device discovery.
+- Shortcut registration.
+- Logging and timing decorators.
+
+Most other modules import from here to stay consistent and avoid
+duplicating low-level setup logic.
 """
 import time as tm
 import os
@@ -15,26 +25,37 @@ from os.path import dirname, join, splitext
 from pathlib import Path
 from functools import wraps
 
-from PyQt6.QtGui import QPixmap, QFont, QIcon, QKeySequence, QAction, QShortcut
+from PyQt6.QtGui import QPixmap, QFont, QIcon, QAction
 from PyQt6.QtCore import Qt
 from PyQt6.QtSql import QSqlDatabase
 
 # The application's core settings
 __app__ = 'Typer'  # name
-__ver__ = 2.8  # version
+__ver__ = 2.9  # version
 __ext__ = '786'  # extension
-__debug_level__ = logging.ERROR
+__debug_level__ = logging.DEBUG
 
 # the font(s) used by the app
 __la_font__ = 'Arial'
 __ar_font__ = 'Arial'
 
+# language data loaded from lang/*.yaml
+__lang__ = {}
+__lang_meta__ = {}
+__lang_loaded__ = ''
+
 
 def get_font_size(size: float = 1.2):
+    """
+    Convert a font size expressed in "em" units to a Qt point size.
+
+    The function keeps a single decimal place of precision and then
+    returns an integer to satisfy QFont's expectations.
+    """
     return int(int(size * 10 * 10) / 10.0)
 
 
-__font_size__ = 12
+__font_size__ = 12  # Default UI base font size (points).
 __additional_fonts__ = ['Microsoft Uighur Bold', 'AGA Arabesque', 'ThanaaWaMadh']
 __additional_fonts__.insert(0, __la_font__)
 
@@ -44,8 +65,11 @@ __additional_fonts__.insert(0, __la_font__)
 
 def get_font(size: float = 1.2, *args, **kwargs) -> QFont:
     """
-    Will convert the size from "em" format to "point size" then forward
-    every additional param
+    Build a QFont configured for Typer's visual defaults.
+
+    Converts the size from "em" format to Qt point size, applies the
+    font family defined by __la_font__, and forwards additional params
+    to QFont.
 
     :param size: size in "em" float format
     :param args: every non-named argument
@@ -55,7 +79,7 @@ def get_font(size: float = 1.2, *args, **kwargs) -> QFont:
     font = QFont(__la_font__, *args, **kwargs)
     font.setPointSizeF(get_font_size(size))
 
-    # we force the antialias
+    # Force antialiasing for smoother glyphs at small sizes.
     font.setStyleStrategy(QFont.StyleStrategy.PreferQuality)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
 
@@ -73,6 +97,11 @@ QuoteRole = 1
 
 
 class MAX_SCREEN_SIZE:
+    """
+    Simple container for the maximum supported screen size.
+
+    Used as a conservative upper bound for layout decisions and scaling.
+    """
     width = 1920
     height = 1080
 
@@ -80,33 +109,44 @@ class MAX_SCREEN_SIZE:
 # PATH OPERATORS
 
 # the absolute path of the app
-__abs_path__ = dirname(argv[0])
+__abs_path__ = dirname(argv[0])  # Root folder of the running script.
 
 
 def abs_path(file: str = '') -> str:
     """
-    Return absolute path of file
-    :param file: file's name
+    Return the absolute path for a file relative to the app root.
+
+    :param file: file name or relative path inside the app directory.
     """
     return join(__abs_path__, file)
 
 
 def user_path(file: str) -> str:
     """
-    Return the absolute path from the User folder
-    :param file: le nom du fichier
+    Return the absolute path inside the current user's home directory.
+
+    :param file: file name or relative path within the home directory.
     """
     return join(Path.home(), file)
 
 
 def appdata_path(file: str = '') -> str:
     """
-    returns absolute path to the %appdata%/Local/Typer
+    Return the absolute path to the Local AppData folder for Typer.
     """
     return join(os.getenv('LOCALAPPDATA'), 'Typer', file)
 
 
-# we create the appdata folder if doesn't exist
+def lang_path(file: str = '') -> str:
+    """
+    Return absolute path to the language folder or file.
+
+    :param file: language filename (e.g., "en.yaml").
+    """
+    return abs_path(f'lang/{file}' if file else 'lang')
+
+
+# Create the appdata folder and essential dictionaries on first run.
 if not os.path.isdir(appdata_path()):
     os.mkdir(appdata_path())
 
@@ -119,17 +159,173 @@ if not os.path.isdir(appdata_path()):
 
 def rsc_path(file: str) -> str:
     """
-    Return absolute path to the resource
-    :param file: ressource's name
+    Return absolute path to a resource file inside the rsc folder.
+
+    :param file: resource's name or path relative to rsc/.
     """
     return abs_path(f'rsc/{file}')
 
 
+def _parse_lang_scalar(value: str):
+    """
+    Parse a simple YAML scalar used by our lightweight loader.
+
+    Supports quoted strings, booleans, nulls, and plain text.
+    """
+    value = value.strip()
+    if not value:
+        return ''
+
+    if value.startswith('"') and value.endswith('"'):
+        try:
+            import json
+            return json.loads(value)
+        except Exception:
+            return value[1:-1]
+
+    if value.startswith("'") and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+
+    lower = value.lower()
+    if lower in ('true', 'yes', 'on'):
+        return True
+    if lower in ('false', 'no', 'off'):
+        return False
+    if lower in ('null', 'none', '~'):
+        return None
+
+    return value
+
+
+def _read_lang_file(path: str) -> dict:
+    """
+    Read a language file into a fixed schema containing `main` and `strings`.
+
+    The parser is intentionally minimal and only supports the subset
+    of YAML used by this project.
+    """
+    data = {
+        'main': {},
+        'strings': {}
+    }
+    if not os.path.isfile(path):
+        return data
+
+    section = None
+    with open(path, mode='r', encoding='utf-8') as f:
+        for raw in f.readlines():
+            line = raw.rstrip()
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+
+            if not line.startswith(' '):
+                if stripped.endswith(':') and stripped.count(':') == 1:
+                    section = stripped[:-1].strip()
+                    continue
+                section = None
+
+            if section not in ('main', 'strings'):
+                continue
+
+            if ':' not in stripped:
+                continue
+
+            key, value = stripped.split(':', 1)
+            key = key.strip()
+            value = _parse_lang_scalar(value)
+            if key:
+                data[section][key] = value
+
+    return data
+
+
+def list_langs():
+    """
+    Return list of available language metadata from lang/*.yaml.
+    """
+    langs = []
+    base = lang_path()
+    if not os.path.isdir(base):
+        return langs
+
+    for filename in os.listdir(base):
+        if not filename.lower().endswith('.yaml'):
+            continue
+        data = _read_lang_file(lang_path(filename))
+        main = data.get('main', {})
+        short = main.get('short') or os.path.splitext(filename)[0]
+        langs.append({
+            'short': short,
+            'name': main.get('name', short),
+            'full': main.get('full', main.get('name', short)),
+            'file': filename
+        })
+
+    langs.sort(key=lambda x: (x['name'] or x['short']).lower())
+    return langs
+
+
+def load_lang(short_name: str):
+    """
+    Load a language file by short name (filename without extension).
+
+    Updates the global language dictionaries and returns True on success.
+    """
+    global __lang__, __lang_meta__, __lang_loaded__
+    if not short_name:
+        short_name = 'en'
+
+    filename = f'{short_name}.yaml'
+    path = lang_path(filename)
+
+    if not os.path.isfile(path):
+        # fallback to english if missing
+        fallback = lang_path('en.yaml')
+        if os.path.isfile(fallback):
+            path = fallback
+            short_name = 'en'
+        else:
+            __lang__ = {}
+            __lang_meta__ = {}
+            __lang_loaded__ = ''
+            return False
+
+    data = _read_lang_file(path)
+    __lang_meta__ = data.get('main', {})
+    __lang__ = data.get('strings', {})
+    __lang_loaded__ = short_name
+    return True
+
+
+def tr(key: str, default: str | None = None, **kwargs) -> str:
+    """
+    Translate a string key from the active language.
+
+    Supports `str.format` placeholders via kwargs.
+    """
+    if default is None:
+        default = key
+    text = __lang__.get(key, default)
+    if kwargs:
+        try:
+            text = str(text).format(**kwargs)
+        except Exception:
+            text = str(text)
+    return str(text)
+
+
 def rsc(file: str):
     """
-    Return a ressource object based on file's ext, if the extension is not handled returns abs path
-    :param file: file path
-    :rtype: QSqlDatabase | QPixmap
+    Return a resource object based on file extension.
+
+    - `.db` returns a QSqlDatabase connection.
+    - `.png` / `.jpg` returns a QPixmap.
+    - `.ttf` / `.otf` returns a font file path.
+    - otherwise returns the absolute path to the resource.
+
+    :param file: file path relative to rsc/
+    :rtype: QSqlDatabase | QPixmap | str
     """
     # get absolute path of file
     file_path = rsc_path(file)
@@ -138,7 +334,7 @@ def rsc(file: str):
     if file_ext == 'db':
         return new_connection(file_path)
 
-    # check if files is an image
+    # Check if file is an image.
     elif file_ext in ('png', 'jpg'):
         return QPixmap(file_path)
 
@@ -150,14 +346,15 @@ def rsc(file: str):
 
 def pixmap(name: str, size: int = 32) -> QPixmap:
     """
-    Returns a pixmap of the given name searching in the ressource 'icons' folder
-    :param name: file's basename
-    :param size: additionnal wanted size of ressource, default is 32px (max)
+    Return a scaled pixmap of the given name.
+
+    :param name: file's basename (including any resource prefix)
+    :param size: requested size in pixels, default 32px.
     """
-    # getting the current ressource's path
+    # Load the pixmap as-is; name may contain a Qt resource prefix.
     res = QPixmap(name)
 
-    # and rescale
+    # Rescale while keeping aspect ratio.
     res = res.scaledToHeight(size, Qt.TransformationMode.SmoothTransformation)
 
     return res
@@ -165,14 +362,20 @@ def pixmap(name: str, size: int = 32) -> QPixmap:
 
 def icon(name: str) -> QIcon:
     """
-    Returns an icon of the given name searching in the ressource 'icons' folder
-    :param name: icon's basename
+    Return a QIcon from the icons resource collection.
+
+    :param name: icon base name without extension.
     """
-    # getting the current ressource's path
+    # Icons are stored in the Qt resource collection under "icons:".
     return QIcon(f'icons:{name}.png')
 
 
 def get_steps(length: int, maximum=100):
+    """
+    Return a safe step size for progress updates.
+
+    Ensures a minimum of 1 to avoid division by zero or no-op loops.
+    """
     return max(1, length / maximum)
 
 
@@ -185,7 +388,12 @@ class SQLConnection(object):
     """
 
     def __init__(self, c: QSqlDatabase | str):
-        # we try to retrieve the db correct path if arg is string
+        """
+        Create a context-managed database connection wrapper.
+
+        Accepts either a QSqlDatabase instance or a path-like string.
+        """
+        # Try to resolve the db path if arg is a string.
         if isinstance(c, str):
             if os.path.isfile(c):
                 path = c
@@ -195,24 +403,28 @@ class SQLConnection(object):
                 path = abs_path(c)
             self.connection = new_connection(path)
 
-        # otherwise we guess its a QSqlDatabse object
+        # Otherwise assume it's a QSqlDatabase instance.
         else:
             self.connection = c
 
         self.database = None
 
     def __enter__(self):
+        """Open and return the shared Qt database connection."""
         self.database = QSqlDatabase.database()
         return self.database
 
     def __exit__(self, *args, **kwargs):
+        """Close both the database and the underlying connection."""
         self.database.close()
         self.connection.close()
 
 
 def new_connection(db: str = None) -> QSqlDatabase:
     """
-    Create a new QSqlDatabase object with the basic params, if specified open the file
+    Create a new QSqlDatabase connection with project defaults.
+
+    If db is provided, it will be used as the database file path.
     """
 
     connection = QSqlDatabase.addDatabase("QSQLITE")
@@ -228,13 +440,19 @@ def new_connection(db: str = None) -> QSqlDatabase:
 # AUDIO DEVICE DETECTION
 
 def get_audio_inputs():
+    """
+    Enumerate available audio input devices using PyAudio.
+
+    Returns a mapping of device name to metadata such as id, channels,
+    and default sample rate.
+    """
     pa = pyaudio.PyAudio()
     devices = []
 
     for a in range(pa.get_device_count()):
         devices.append(pa.get_device_info_by_index(a))
 
-    # getting the bestApi available
+    # Use the lowest host API index as a proxy for "best" / default.
     max_api = min([d['hostApi'] for d in devices])
 
     filtered_devices = filter(lambda x: x['hostApi'] == max_api and x['maxInputChannels'] != 0, devices)
@@ -247,6 +465,11 @@ def get_audio_inputs():
 
 
 def is_host_reachable(ip: str, port=80):
+    """
+    Quick TCP reachability check for a given host and port.
+
+    Returns True if a socket connection can be established.
+    """
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         s.connect((ip, int(port)))
@@ -256,17 +479,29 @@ def is_host_reachable(ip: str, port=80):
         return False
 
 
-audio_input_devices = get_audio_inputs()
+audio_input_devices = get_audio_inputs()  # Cached device list at import time.
 audio_input_devices_names = list(audio_input_devices.keys())
+
+# Load default language at import time.
+load_lang('en')
 
 
 # SHORTCUTS
 
 class Shortcut(QAction):
     def __init__(self, shortcut, hint='', name='', icon_name='', default_state=True):
+        """
+        Define a shortcut action with metadata for UI and registration.
+
+        :param shortcut: key sequence string (e.g., "Ctrl+S")
+        :param hint: tooltip / display text
+        :param name: internal name used in Shortcut_Bank
+        :param icon_name: base icon name in resource collection
+        :param default_state: enabled state on creation
+        """
         self._shortcut = shortcut
 
-        # if shortcut specified, we assign it and update the hint
+        # If shortcut specified, append it to the hint for display.
         if shortcut != '':
             hint += f' ({shortcut})'
 
@@ -277,12 +512,13 @@ class Shortcut(QAction):
         self.default_state = default_state
 
     def register(self, parent=None, action=None):
+        """
+        Register the shortcut with Qt and optionally bind a callback.
+        """
         super().__init__(parent)
-
-        shortcut_trigger = QShortcut(QKeySequence(self._shortcut), parent)
-
-        self.setShortcut(self._shortcut)
-        self.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        if self._shortcut:
+            self.setShortcut(self._shortcut)
+            self.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
 
         self.setToolTip(self.hint)
         self.setText(self.hint)
@@ -290,63 +526,73 @@ class Shortcut(QAction):
 
         self.setIcon(QIcon(pixmap(f'icons:{self.icon_name}', 20)))
 
-
         self.setEnabled(self.default_state)
 
         if action:
-            shortcut_trigger.activated.connect(action)
             self.triggered.connect(action)
 
 
 class Shortcut_Bank(dict):
+    """
+    Convenience registry for storing and building Shortcut objects.
+    """
     def add(self, *args, **kwargs):
         self[kwargs['name']] = Shortcut(*args, **kwargs)
 
 
-SHORTCUT = Shortcut_Bank()
-SHORTCUT.add(shortcut='Ctrl+N', name='new', hint='New project...', icon_name='New-File--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+O', name='open', hint='Open project...', icon_name='Download-File--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+S', name='save', hint='Save project...', icon_name='Floppy-Disk--Streamline-Core', default_state=False)
-SHORTCUT.add(shortcut='Ctrl+Shift+S', name='saveas', hint='Save as project...', icon_name='Hard-Drive-1--Streamline-Core',
+SHORTCUT = Shortcut_Bank()  # Global shortcut registry used across the UI.
+SHORTCUT.add(shortcut='Ctrl+N', name='new', hint=tr('shortcut.new'), icon_name='New-File--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+O', name='open', hint=tr('shortcut.open'), icon_name='Download-File--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+S', name='save', hint=tr('shortcut.save'), icon_name='Floppy-Disk--Streamline-Core', default_state=False)
+SHORTCUT.add(shortcut='Ctrl+Shift+S', name='saveas', hint=tr('shortcut.saveas'), icon_name='Hard-Drive-1--Streamline-Core',
              default_state=False)
-SHORTCUT.add(shortcut='Ctrl+R', name='ref', hint='Load reference...', icon_name='File-Add-Alternate--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+T', name='tahsin', hint="Open Tahsin", icon_name='Ai-Edit-Spark--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+Shift+T', name='refresh_tahsin', hint="Refresh Tahsin", icon_name='Ai-Redo-Spark--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+F', name='find', hint='Search...', icon_name='Magnifying-Glass--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+E', name='navigator', hint='Open Navigator...', icon_name='Hand-Held--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+A', name='listen', hint='Start Listening...', icon_name='Voice-Mail--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+Z', name='note', hint='Insert Note...', icon_name='Receipt-Add--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+V', name='pdf', hint="Export to PDF...", icon_name="Convert-Pdf-2--Streamline-Core")
-SHORTCUT.add(shortcut='Alt+V', name='html', hint="Export to HTML...", icon_name="File-Code-1--Streamline-Core")
-SHORTCUT.add(shortcut='F2', name='viewer', hint="Display viewer...", icon_name="Orientation-Portrait--Streamline-Core", default_state=False)
-SHORTCUT.add(shortcut='F3', name='settings', hint="Settings...", icon_name="Vertical-Slider-Square--Streamline-Core")
-SHORTCUT.add(shortcut='F4', name='lexicon', hint="Lane's Lexicon", icon_name="Dictionary-Language-Book--Streamline-Core")
-SHORTCUT.add(shortcut='F6', name='bookmark', hint="Summary panel...", icon_name="Task-List--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+R', name='ref', hint=tr('shortcut.ref'), icon_name='File-Add-Alternate--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+T', name='tahsin', hint=tr('shortcut.tahsin'), icon_name='Ai-Edit-Spark--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+Shift+T', name='refresh_tahsin', hint=tr('shortcut.refresh_tahsin'), icon_name='Ai-Redo-Spark--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+F', name='find', hint=tr('shortcut.find'), icon_name='Magnifying-Glass--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+E', name='navigator', hint=tr('shortcut.navigator'), icon_name='Hand-Held--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+A', name='listen', hint=tr('shortcut.listen'), icon_name='Voice-Mail--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+Z', name='note', hint=tr('shortcut.note'), icon_name='Receipt-Add--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+V', name='pdf', hint=tr('shortcut.pdf'), icon_name="Convert-Pdf-2--Streamline-Core")
+SHORTCUT.add(shortcut='Alt+V', name='html', hint=tr('shortcut.html'), icon_name="File-Code-1--Streamline-Core")
+SHORTCUT.add(shortcut='F2', name='viewer', hint=tr('shortcut.viewer'), icon_name="Orientation-Portrait--Streamline-Core", default_state=False)
+SHORTCUT.add(shortcut='F3', name='settings', hint=tr('shortcut.settings'), icon_name="Vertical-Slider-Square--Streamline-Core")
+SHORTCUT.add(shortcut='F4', name='lexicon', hint=tr('shortcut.lexicon'), icon_name="Dictionary-Language-Book--Streamline-Core")
+SHORTCUT.add(shortcut='F6', name='bookmark', hint=tr('shortcut.bookmark'), icon_name="Task-List--Streamline-Core")
 
-SHORTCUT.add(shortcut='Ctrl+Alt+C', name='quran_search', hint='Search in Quran...', icon_name='Definition-Search-Book--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+C', name='quran_insert', hint='Insert from / Jump to Quran...', icon_name='Script-2--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+Alt+S', name='book_search', hint='Search in Source...', icon_name='Multiple-File-2--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+S', name='book_jumper', hint='Insert from / Jump to Source', icon_name='Tag--Streamline-Core')
-SHORTCUT.add(shortcut='F5', name='hadith_search', hint='Search in hadith database...', icon_name='Manual-Book--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+Alt+C', name='quran_search', hint=tr('shortcut.quran_search'), icon_name='Definition-Search-Book--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+C', name='quran_insert', hint=tr('shortcut.quran_insert'), icon_name='Script-2--Streamline-Core')
+SHORTCUT.add(shortcut='Ctrl+Alt+S', name='book_search', hint=tr('shortcut.book_search'), icon_name='Multiple-File-2--Streamline-Core')
+SHORTCUT.add(shortcut='Alt+S', name='book_jumper', hint=tr('shortcut.book_jumper'), icon_name='Tag--Streamline-Core')
+SHORTCUT.add(shortcut='F5', name='hadith_search', hint=tr('shortcut.hadith_search'), icon_name='Manual-Book--Streamline-Core')
 
-SHORTCUT.add(shortcut='Ctrl+Shift+B', name='bold', hint='bold', icon_name="Text-Bold")
-SHORTCUT.add(shortcut='Ctrl+Shift+I', name='italic', hint='italic', icon_name="Text-Italic")
-SHORTCUT.add(shortcut='Ctrl+Shift+U', name='underline', hint='underline', icon_name="Text-Underline")
-SHORTCUT.add(shortcut='Ctrl+Shift+1', name='h1', hint='h1', icon_name="Heading-1-Paragraph-Styles-Heading--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+2', name='h2', hint='h2', icon_name="Heading-2-Paragraph-Styles-Heading--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+3', name='h3', hint='h3', icon_name="Heading-3-Paragraph-Styles-Heading--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+4', name='h4', hint='h4', icon_name="Text-Heading-4")
-SHORTCUT.add(shortcut='Ctrl+Shift+L', name='aleft', hint='aleft', icon_name="Align-Left--Streamline-Core")
-SHORTCUT.add(shortcut='', name='acenter', hint='acenter', icon_name="Align-Center--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+R', name='aright', hint='aright', icon_name="Align-Right--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+J', name='ajustify', hint='ajustify', icon_name="Text-Align-Justify")
+SHORTCUT.add(shortcut='Ctrl+Shift+B', name='bold', hint=tr('shortcut.bold'), icon_name="Text-Style--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+I', name='italic', hint=tr('shortcut.italic'), icon_name="Pen-3--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+U', name='underline', hint=tr('shortcut.underline'), icon_name="Underline-Text-1--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+K', name='strike', hint=tr('shortcut.strike'), icon_name="Cut--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+0', name='clear_format', hint=tr('shortcut.clear_format'), icon_name="Delete-1--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+1', name='h1', hint=tr('shortcut.h1'), icon_name="Heading-1-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+2', name='h2', hint=tr('shortcut.h2'), icon_name="Heading-2-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+3', name='h3', hint=tr('shortcut.h3'), icon_name="Heading-3-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+4', name='h4', hint=tr('shortcut.h4'), icon_name="Paragraph--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+L', name='aleft', hint=tr('shortcut.aleft'), icon_name="Align-Left--Streamline-Core")
+SHORTCUT.add(shortcut='', name='acenter', hint=tr('shortcut.acenter'), icon_name="Align-Center--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+R', name='aright', hint=tr('shortcut.aright'), icon_name="Align-Right--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+J', name='ajustify', hint=tr('shortcut.ajustify'), icon_name="Text-Flow-Rows--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+]', name='indent', hint=tr('shortcut.indent'), icon_name="Move-Right--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+[', name='outdent', hint=tr('shortcut.outdent'), icon_name="Move-Left--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+8', name='list_bullet', hint=tr('shortcut.list_bullet'), icon_name="Bullet-List--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+Shift+7', name='list_number', hint=tr('shortcut.list_number'), icon_name="Ascending-Number-Order--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+=', name='zoom_in', hint=tr('shortcut.zoom_in'), icon_name="Add-1--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+-', name='zoom_out', hint=tr('shortcut.zoom_out'), icon_name="Subtract-1--Streamline-Core")
+SHORTCUT.add(shortcut='Ctrl+0', name='zoom_reset', hint=tr('shortcut.zoom_reset'), icon_name="Magnifying-Glass--Streamline-Core")
 
 # LOGGING ROUTINES
 
 logger = logging.getLogger(__name__)
 logger.setLevel(__debug_level__)
 
-# Create formatters and add it to handlers
+# Create formatters and add them to handlers.
 log_file = appdata_path('app.log')
 with open(log_file, 'wb') as lf:
     lf.flush()
@@ -356,16 +602,17 @@ stream_handler = logging.StreamHandler()
 log_handler.setFormatter(logging.Formatter("%(asctime)s - [%(levelname)s] : %(message)s"))
 stream_handler.setFormatter(logging.Formatter("%(asctime)s - [%(levelname)s] : %(message)s"))
 
-# Add handlers to the logger
+# Add handlers to the logger.
 logger.addHandler(log_handler)
 logger.addHandler(stream_handler)
 
 
 def function_info(func, *args, **kwargs):
     """
-    Returns a resume of the given function for logs
-    :param func: a function
-    :return: a resume of the function
+    Return a compact, human-readable summary of a function call.
+
+    :param func: target function
+    :return: string summary including module and formatted args
     """
     # representing the args
     formatted_args = ", ".join(map(repr, args))
@@ -379,7 +626,7 @@ def function_info(func, *args, **kwargs):
 
 def log(func):
     """
-    a wrapper in log level
+    Decorator that logs a function call at info level.
     """
 
     @wraps(func)
@@ -393,7 +640,7 @@ def log(func):
 
 def debug(func):
     """
-    a wrapper in debug level
+    Decorator that logs a function call at debug level.
     """
 
     @wraps(func)
@@ -406,32 +653,35 @@ def debug(func):
 
 
 def warning(*msgs):
+    """Log a warning message composed of arbitrary parts."""
     logger.warning(" ".join(map(repr, msgs)))
 
 
 def error(*msgs):
+    """Log an error message composed of arbitrary parts."""
     logger.error(" ".join(map(repr, msgs)))
 
 
 def exception(e: Exception):
     """
-    a function to display an exception in debug level, may be implemented in every try / except
+    Log a compact exception summary at warning level.
     """
     logger.warning(f'Exception ({e.__class__.__name__}) with context : "{e}"')
 
 
 def error_exception(e, tb):
     """
-    Displays an advanced traceback of the exception
-    :param e: exception
-    :param tb: traceback for the exception
+    Log an advanced traceback for the provided exception.
+
+    :param e: exception instance
+    :param tb: traceback object for the exception
     """
     logger.error(''.join(traceback.format_tb(tb)) + repr(e))
 
 
 def time(func):
     """
-    a wrapper in log level
+    Decorator that prints the runtime in milliseconds.
     """
 
     @wraps(func)

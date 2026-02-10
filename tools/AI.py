@@ -1,14 +1,20 @@
+"""
+Gemini-powered text transformation helpers.
 
+This module prepares prompts for Gemini, converts HTML to markdown, post-processes
+model responses, and emits HTML back into the editor pipeline.
+"""
 import os
 import traceback
 import markdown
 import re
 from markdownify import markdownify as md
 from google import genai
-from PyQt6.QtCore import Qt, pyqtSignal, QObject, QThreadPool, QRunnable, QDir, QThread, QSemaphore, QMutex
+from PyQt6.QtCore import QRunnable
 
 
 
+# Prompt template for processing Hadith texts with explanations.
 PROMPT_HADITH = '''You are given an arabic hadith and an explanation of the hadith.
 The explanation could be related to the meaning, translation of terms.
 
@@ -53,6 +59,7 @@ The explanation could be related to the meaning, translation of terms.
 '''
 
 
+# Prompt template for processing general Islamic course texts.
 PROMPT_SIMPLE = '''You are given an extract from an islamic course.
 The explanation could be related to the meaning, translation of terms.
 
@@ -86,29 +93,61 @@ The explanation could be related to the meaning, translation of terms.
 
 
 class GeminiGeneration(QRunnable):
+    """
+    Worker runnable that calls Gemini and formats the result for insertion.
+
+    The runnable expects a payload with:
+    - step: index of the current part
+    - parts: list of HTML segments
+    - html_part: the current HTML segment
+    """
     name = 'GeminiGeneration'
     
+    # Match a hadith line that starts with a numbered span in HTML.
     hadith_html_splitter = re.compile(r'^(<p.*?><span.*?>\d+</span>.*?)$', flags=re.MULTILINE)
+    # Strip inline audio markers that should not be sent to the model.
     audio_clean = re.compile(r'<img src=".*?" width="0" height="15" />')
+    # Remove page-number decorations in the markdown conversion.
     page_num = re.compile(r'\s*-\[\d+\]-\s*')
+    # Detect "number [sub-number] text (optional degree)" layout.
     separate_text_detect = re.compile(r'^(\d+) (\[\d+\]) (.*?)\s?(\(.*?\))?$', flags=re.MULTILINE)
+    # Replace H1/H2-like spans in HTML to markdown headers before conversion.
     replace_h1 = re.compile(r'^<p.*?><span.*?font-size:19pt.*?>(.*?)</span></p>$', re.MULTILINE)
     replace_h2 = re.compile(r'^<p.*?><span.*?font-size:17pt.*?>(.*?)</span></p>$', re.MULTILINE)
     
+    # Empty paragraph used as a separator in Qt's rich text.
     empty_p = '''<p style="-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'Calibri','Calibri'; font-size:12pt;"><br /></p>'''
     
     def __init__(self, payload, callback_fn):
+        """
+        :param payload: dict with 'step', 'parts', and 'html_part'.
+        :param callback_fn: function called with (step, html) when done.
+        """
         self.payload = payload
         self.callback_fn = callback_fn
+        self.terminate = False
         
+                # Gemini client initialized from environment variable.
         self.client = genai.Client(api_key=os.environ['GEMINI_API'])
 
         super().__init__()
 
     def double_indent(self, match):
+        """
+        Double the indentation width for a matched whitespace prefix.
+
+        :param match: The regex match object containing the whitespace.
+        :return: Doubled whitespace string.
+        """
         return match.group(1) * 2
 
     def wrap_emojis_with_span(self, html):
+        """
+        Wrap emoji characters with a span so they can be styled consistently.
+
+        :param html: Input HTML string.
+        :return: HTML string with emojis wrapped in <span class="emoji">.
+        """
         # Regex for emoji ranges (simplified — adjust as needed)
         emoji_pattern = re.compile(
             "["
@@ -128,6 +167,12 @@ class GeminiGeneration(QRunnable):
         return emoji_pattern.sub(replacer, html)
 
     def replace_bullets(self, markdown_text):
+        """
+        Normalize markdown bullets from '*' to '-' while preserving indentation.
+
+        :param markdown_text: Input markdown text.
+        :return: Normalized markdown text.
+        """
         lines = markdown_text.splitlines()
         updated = []
         for line in lines:
@@ -139,11 +184,28 @@ class GeminiGeneration(QRunnable):
         return "\n".join(updated)
 
     def convert_to_markdown(self, raw_html):
+        """
+        Convert HTML to markdown while removing audio tags and page numbers.
+
+        :param raw_html: Input HTML string.
+        :return: Cleaned markdown string.
+        """
         raw = self.audio_clean.sub('', raw_html)
         raw = self.page_num.sub(' ', raw)
         return md(raw)
     
     def run(self):
+        """
+        Main worker routine: build prompt, call Gemini, post-process, and emit.
+
+        This method performs the following steps:
+        1. Prepares the prompt based on whether the content is a Hadith or simple text.
+        2. Calls the Gemini API to generate the formatted response.
+        3. Post-processes the response (indentation, bullets, emojis).
+        4. Converts the result back to HTML.
+        5. Reconstructs specific HTML structures (headers, audio tags, Hadith formatting).
+        6. Emits the final HTML via the callback function.
+        """
         answer = ''
         print(self.payload['step'], len(self.payload['parts']))
         step = self.payload['step']
@@ -152,46 +214,67 @@ class GeminiGeneration(QRunnable):
         two_part_case = True
         
         try:
+            if self.terminate:
+                self.done(self.name)
+                return
+            # Convert the current HTML part to markdown and clean up audio tags
             part = self.convert_to_markdown(html_part).strip()
             audio_tags = self.audio_clean.findall(html_part)
             
+            # If the current part isn't a hadith, run the simple prompt.
             if not self.hadith_html_splitter.match(html_part) and step == 0:
                 prompt = PROMPT_SIMPLE.format(course=part)
                 two_part_case = False
                 
+                # Verify that we have content to process
                 if len(part.strip()) == 0:
                     raise AssertionError
                 
             else:
+                # Hadith + explanation spans two consecutive parts.
                 assert self.hadith_html_splitter.match(html_part)
+                
+                # Prepare the next part (explanation) by converting H1/H2 tags to markdown headers
                 next_html_part = self.replace_h1.sub(r'<p># \1</p>', parts[step + 1])
                 next_html_part = self.replace_h2.sub(r'<p>## \1</p>', next_html_part)
                 
                 next_part = self.convert_to_markdown(next_html_part).strip()
                 
+                # Collect audio tags from the explanation part as well
                 audio_tags += self.audio_clean.findall(parts[step + 1])
+                
+                # Format the prompt with both the Hadith and its explanation
                 prompt = PROMPT_HADITH.format(hadith=part, explanation=next_part)
                 two_part_case = True
                 
             print('detected', len(audio_tags), 'audio tags')
                 
+            # Call Gemini API
             response = self.client.models.generate_content(model="gemini-3-pro-preview", contents=prompt)
             gemini_answer = response.text
+
+            if self.terminate:
+                self.done(self.name)
+                return
             
+            # Normalize indentation and blockquote formatting.
             gemini_answer = re.sub(r'^([ \t]+)', self.double_indent, gemini_answer, flags=re.MULTILINE)
             gemini_answer = re.sub(r'^[ \t]+>', r'>', gemini_answer, flags=re.MULTILINE)
 
             gemini_answer = re.sub(r'^>(?=[^ \s])', r'> ', gemini_answer, flags=re.MULTILINE)
 
+            # Ensure consistent bullet style and emoji styling.
             gemini_answer = self.replace_bullets(gemini_answer)
             gemini_answer = self.wrap_emojis_with_span(gemini_answer)
             
+            # Convert markdown to HTML using the markdown engine.
             html_body_answer = markdown.Markdown(
                 extensions=['extra', 'tables', 'fenced_code', 'codehilite', 'admonition', 'nl2br','sane_lists',]
             ).convert(gemini_answer)
             
             htag_match = re.compile(r'<h\d>(.*?)</h\d>', flags=re.MULTILINE)
             
+            # Replace HTML headers with a styled Qt paragraph. Reuse audio tag if available.
             if len(audio_tags) > 1:
                 html_body_answer = htag_match.sub(r'''<p style=" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:10px; -qt-user-state:3; line-height:100%;"><span style=" font-family:'Calibri'; font-size:17pt; font-weight:700;">''' + audio_tags[1] + r'''\1</span></p>''', html_body_answer)
             else:
@@ -199,8 +282,13 @@ class GeminiGeneration(QRunnable):
             
             answer += self.empty_p
             if two_part_case:
+                # Rebuild the original Arabic hadith line with styling.
+                # We expect the format: Number [SubNumber] Text (Degree)
+                # Filter out None and empty strings from split result
                 num, sub_num, matn, degre = list(filter(lambda x: len(x) if x is not None else True, self.separate_text_detect.split(part.strip())))
                 arabic_part = '<p align="justify" style=" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:10px;">'
+                
+                # Add the first audio tag if present (usually for the Hadith arabic text)
                 if len(audio_tags):
                     arabic_part += audio_tags[0]
                 if num:
@@ -220,6 +308,7 @@ class GeminiGeneration(QRunnable):
             answer += html_body_answer
             answer += self.empty_p
             
+            # Emit final HTML for insertion.
             self.callback_fn(step, answer)
         
         except AssertionError:
@@ -227,8 +316,10 @@ class GeminiGeneration(QRunnable):
             self.callback_fn(step)
         
         except Exception as e:
+            # Fallback: return raw HTML if model processing fails.
             print(traceback.format_exc())
             print(e)
+            # If it was a two-part case, return both parts concatenated, otherwise just the current part
             self.callback_fn(step, html_part + parts[step + 1] if two_part_case else '')
             
         self.done(self.name)

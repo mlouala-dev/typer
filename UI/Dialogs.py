@@ -1,8 +1,19 @@
 # بسم الله الرحمان الرحيم
+"""
+Qt dialog and widget implementations used across the application.
+
+This module groups modal dialogs and helper widgets for tasks such as
+topic management, global search/replace, settings, navigation, export,
+lexicon viewing, and "Tahsin" (text refinement) workflows. The classes
+here are tightly coupled with application state in `tools.S` and
+configuration in `tools.G`, so most actions both update UI and mutate
+shared state or documents.
+"""
 import copy
 import re
 import html
 import sqlite3
+from typing import List
 
 import win32api
 import time
@@ -21,20 +32,125 @@ from tools import G, S, T
 from tools.PDF import PDF_Exporter
 
 
+class GeminiProgressDialog(QDialog):
+    """
+    Modal dialog to display Gemini processing progress.
+
+    Shows a progress bar, a short snippet for the last completed block,
+    and enables a Quit button once processing is finished.
+    """
+    cancelRequested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.total = 0
+
+        self.setWindowTitle('Gemini Processing')
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setModal(True)
+        self.setFixedWidth(520)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        self.statusLabel = QLabel('Processing...')
+        self.statusLabel.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.blockLabel = QLabel('')
+        self.blockLabel.setWordWrap(True)
+
+        self.progress = QProgressBar()
+        self.progress.setFixedHeight(16)
+        self.progress.setTextVisible(True)
+
+        self.cancelButton = QPushButton('Cancel')
+        self.cancelButton.clicked.connect(self._cancelClicked)
+
+        self.quitButton = QPushButton('Quit')
+        self.quitButton.setEnabled(False)
+        self.quitButton.clicked.connect(self.close)
+
+        layout.addWidget(self.statusLabel)
+        layout.addWidget(self.blockLabel)
+        layout.addWidget(self.progress)
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(6)
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancelButton)
+        buttons.addWidget(self.quitButton)
+        layout.addLayout(buttons)
+
+        self.propagateFont()
+
+    def propagateFont(self):
+        """Apply the application font to the dialog."""
+        self.setFont(G.get_font())
+
+    def reset(self, total: int):
+        """Reset progress state for a new run."""
+        self.total = max(0, int(total))
+        self.progress.setRange(0, max(1, self.total))
+        self.progress.setValue(0)
+        self.progress.setFormat(f'0/{self.total}')
+        self.statusLabel.setText('Processing...')
+        self.blockLabel.setText('')
+        self.cancelButton.setEnabled(True)
+        self.quitButton.setEnabled(False)
+
+    @pyqtSlot(int, int, str)
+    def updateProgress(self, completed: int, total: int, snippet: str):
+        """Update the progress bar and snippet text."""
+        total = max(0, int(total))
+        if total != self.total:
+            self.total = total
+            self.progress.setRange(0, max(1, self.total))
+
+        completed = max(0, int(completed))
+        self.progress.setValue(min(completed, max(1, self.total)))
+        self.progress.setFormat(f'{completed}/{self.total}')
+
+        if snippet:
+            self.blockLabel.setText(snippet)
+        else:
+            self.blockLabel.setText('')
+
+    def markDone(self):
+        """Mark processing as done and enable Quit."""
+        if self.total > 0:
+            self.progress.setValue(self.progress.maximum())
+            self.progress.setFormat(f'{self.total}/{self.total}')
+        self.statusLabel.setText('Done')
+        self.cancelButton.setEnabled(False)
+        self.quitButton.setEnabled(True)
+
+    def _cancelClicked(self):
+        self.cancelRequested.emit()
+        self.close()
+
+
 class TopicsDialog(QDialog):
     """
-    This allows you to pick the topics linked with the current page
+    Dialog to manage topics linked with the current page.
+
+    The dialog offers a search/add field, a list of existing topics, and
+    per-topic domain assignment. Changes are persisted via
+    `S.LOCAL.saveTopics` when validated.
     """
     class TopicFind(QLineEdit):
         """
-        a simple lineEdit search widget
+        Search line edit that triggers topic updates on Enter.
         """
         def __init__(self, parent=None):
+            """Create the search widget attached to the dialog."""
             super(TopicsDialog.TopicFind, self).__init__(parent)
 
         def keyPressEvent(self, e: QKeyEvent):
             """
-            Overrides the keypress event
+            Handle Enter to add the selected/current topic.
+
+            Any other key is delegated to the default QLineEdit behavior.
             """
             # if user valids by pressing Enter we add the currently highlighted topic,
             if e.key() == Qt.Key.Key_Return:
@@ -45,6 +161,13 @@ class TopicsDialog(QDialog):
                 super(TopicsDialog.TopicFind, self).keyPressEvent(e)
 
     def __init__(self, parent=None, reference=None):
+        """
+        Build the topics dialog UI and wire signals.
+
+        Args:
+            parent: Owning widget.
+            reference: Controller providing page information and reload APIs.
+        """
         super(TopicsDialog, self).__init__(parent)
         # internal process
         self.reference = reference
@@ -85,13 +208,14 @@ class TopicsDialog(QDialog):
         self.propagateFont()
 
     def propagateFont(self):
+        """Apply the application font to the dialog and list models."""
         self.setFont(G.get_font())
         self.model = MultiLineModelItem(font=G.get_font(1.4))
         self.topic_list.applyModels([self.model])
 
     def validForm(self):
         """
-        Valid the current list of topics and update the settings
+        Persist the topic changes and refresh the current page view.
         """
         # reloading the same page for the TopicsBar
         self.reference.changePage(self.reference.current_page)
@@ -106,7 +230,7 @@ class TopicsDialog(QDialog):
 
     def cancelForm(self):
         """
-        Cancel the current changes
+        Close the dialog without applying changes.
         """
         # revert to self.original_topics
         # self.reference.topics['pages'][self.reference.current_page] = self.original_topics
@@ -117,8 +241,7 @@ class TopicsDialog(QDialog):
 
     def showTopics(self):
         """
-        It displays the topics in the list
-        :return:
+        Load and show topics for the current page, then display the dialog.
         """
         self.find_field.setText("")
 
@@ -136,8 +259,10 @@ class TopicsDialog(QDialog):
 
     def filterTopics(self, text_filter=''):
         """
-        Filter the view depending on the given filter
-        :param text_filter: the text we filter through
+        Rebuild the list of topics based on a text filter.
+
+        Args:
+            text_filter: Substring used to filter topic names.
         """
 
         # extending the res array with all the topics by page
@@ -160,6 +285,16 @@ class TopicsDialog(QDialog):
         self.setFixedHeight(150 + h * self.fm.height())
 
     def addTopicItem(self, topic, domain):
+        """
+        Add a topic row with a domain selector to the list widget.
+
+        Args:
+            topic: Topic name to display.
+            domain: Domain key for the topic.
+
+        Returns:
+            The created `QTreeWidgetItem` for the topic.
+        """
         item = QTreeWidgetItem([topic])
 
         domain_applier = QComboBox(self.topic_list)
@@ -179,6 +314,13 @@ class TopicsDialog(QDialog):
         return item
 
     def addTopic(self, item: QTreeWidgetItem, col: int):
+        """
+        Add the double-clicked topic to the current page topics.
+
+        Args:
+            item: Clicked list item.
+            col: Column index; only column 0 triggers add behavior.
+        """
         if col == 0:
             topic = S.LOCAL.TOPICS.getTopic(item.text(0))
             S.LOCAL.TOPICS.pages[S.LOCAL.page].add(topic)
@@ -187,13 +329,19 @@ class TopicsDialog(QDialog):
             self.filterTopics()
 
     def changeDomain(self, topic: str, index: int):
+        """
+        Update the domain of a topic based on the combo box selection.
+
+        Args:
+            topic: Topic name to update.
+            index: Selected domain index in the combo box.
+        """
         new_domain = list(S.LOCAL.TOPICS.Domains.keys())[index]
         S.LOCAL.changeTopicDomain(topic, new_domain)
 
     def updateTopics(self):
         """
-        update the current topics
-        :return:
+        Add or update a topic based on the search field or selection.
         """
         # determining the name of the topic we'll add
         try:
@@ -213,7 +361,7 @@ class TopicsDialog(QDialog):
 
     def keyPressEvent(self, e:QKeyEvent):
         """
-        Overrides keyPress to catch the Delete button pressed
+        Handle Delete to remove a topic from the current page.
         """
         if e.key() == Qt.Key.Key_Delete:
             try:
@@ -238,8 +386,13 @@ class TopicsDialog(QDialog):
 
 class GlobalSearch(QDialog):
     """
-    A complex search dialog
+    Global search/replace dialog for the current book.
+
+    Supports regex, case sensitivity, whole-word matching, Arabic harakat
+    stripping, and page-scoped searching. Results are displayed with
+    highlighted excerpts to aid navigation.
     """
+    bookUpdated = pyqtSignal(object, int)
     # arbitrary parameters to catch some characters before and after for visual feedback
     # in the list it will display results as "lorem <i>ipsum</i> dolor met" highlighting
     # the current match
@@ -249,6 +402,12 @@ class GlobalSearch(QDialog):
     re_harakat = re.compile("[" + "|".join("ًٌٍَُِّْ") + "]")
 
     def __init__(self, parent=None):
+        """
+        Build the search UI and initialize state.
+
+        Args:
+            parent: Owning widget, expected to provide access to the book.
+        """
         # here we'll copy the current project to perform our search
         self._book = {}
 
@@ -326,6 +485,7 @@ class GlobalSearch(QDialog):
         self.propagateFont()
 
     def propagateFont(self):
+        """Apply the application font and list models."""
         self.setFont(G.get_font())
         ayat_model_ar = HighlightModelItem(font=G.get_font(1.4))
         num_model = NumberModelItem()
@@ -333,9 +493,13 @@ class GlobalSearch(QDialog):
 
     def get_page(self, page: str) -> str:
         """
-        Basic cleanup of the page, actually just used to remove all HTML tags
-        :param page: the page's html code
-        :return: the reformatted page
+        Normalize the page text for search operations.
+
+        Args:
+            page: Page HTML content.
+
+        Returns:
+            The plain-text version when "Search in HTML Code" is unchecked.
         """
         if not self.code_search_check.isChecked():
             # matching all tags between < />
@@ -346,10 +510,15 @@ class GlobalSearch(QDialog):
 
     def get_needle(self, needle: str) -> str:
         """
-        Performs some tweaks on the search needle
-        :param needle: the search needle
-        :return: a correctly formed pattern based on the options
+        Build a regex pattern (or literal) based on UI options.
+
+        Args:
+            needle: Raw text entered by the user.
+
+        Returns:
+            Pattern string suited to the chosen options.
         """
+        # Characters that delimit word boundaries for Arabic-aware matching.
         exit_chars = "|".join(T.Keys.NewWord.values())
 
         # if regex we just get it has it is
@@ -362,7 +531,7 @@ class GlobalSearch(QDialog):
             # escaping all special characters
             needle = re.escape(needle)
 
-            # if "match only word" is checked
+            # Word boundary-aware pattern for contextual snippet display.
             if self.word_check.isChecked():
                 search_pattern = fr"(^|.{{0,{self.head_len - 1}}}[{exit_chars}])({needle})([{exit_chars}].{{0,{self.tail_len - 1}}}|$)"
 
@@ -375,7 +544,7 @@ class GlobalSearch(QDialog):
             # escaping all special characters
             needle = re.escape(needle)
 
-            # head and tail to make sure complete words
+            # Head/tail boundaries to ensure complete-word replacement.
             if self.word_check.isChecked():
                 search_pattern = fr"(^|{exit_chars})({needle})({exit_chars}|$)"
 
@@ -386,7 +555,7 @@ class GlobalSearch(QDialog):
 
     def get_search_field(self):
         """
-        returns the current search domain, restraining to the active page only if checked
+        Return the current search scope based on the "Search in Page" option.
         """
         if not self.page_search_check.isChecked():
             return self._book
@@ -398,9 +567,14 @@ class GlobalSearch(QDialog):
 
     def search_in_doc(self, needle: str, replacement=None) -> [tuple]:
         """
-        perform a search using the Qt QDocument search feature
-        :param needle: the search needle
-        :param replacement: replacement text
+        Perform a search using Qt's QTextDocument engine.
+
+        Args:
+            needle: Search text or regex.
+            replacement: Replacement text when running a replace operation.
+
+        Returns:
+            List of tuples: (page, (head, match, tail), position).
         """
         results = list()
         new_book = {}
@@ -429,10 +603,10 @@ class GlobalSearch(QDialog):
         for page in self.get_search_field():
             pos = 0
 
-            # removing all harakats of the doc if checked
+            # Optionally strip harakat for Arabic-insensitive matching.
             page_content = self.re_harakat.sub("", self._book[page]) if self.harakat_check.isChecked() else self._book[page]
 
-            # creating a temporary QTextDocument to load the page
+            # Use a QTextDocument to leverage Qt's find API on HTML.
             _doc = QTextDocument()
             _doc.setHtml(page_content)
 
@@ -443,7 +617,7 @@ class GlobalSearch(QDialog):
 
                 # pos -1 means we hit the end of document
                 if pos != -1:
-                    # FIXME: this won't work with a regex pattern since we use the length of the needle
+                    # NOTE: this won't work with regex patterns because we use the literal needle length.
                     # getting the characters before, the match, and characters after
                     text = (
                         res.block().text()[max(0, res.positionInBlock() - self.head_len):res.positionInBlock()],
@@ -478,14 +652,19 @@ class GlobalSearch(QDialog):
 
     def search_in_code(self, needle: str) -> [tuple]:
         """
-        Performs a hardcode search by ourselves
-        :param needle: the serach needle
-        :return: a list of result tuples
+        Perform a regex search on raw page HTML (or stripped text).
+
+        Args:
+            needle: Search text or regex.
+
+        Returns:
+            List of tuples: (page, regex_groups, position).
         """
         results = list()
+        # Progress bar uses a simple percentage of pages processed.
         total, perc = 0, 100.0 / len(self._book)
 
-        # settings regex flags depending on options checked
+        # Regex flags depend on case sensitivity.
         flags = re.M
         if not self.case_check.isChecked():
             flags |= re.I
@@ -493,10 +672,10 @@ class GlobalSearch(QDialog):
         # for every page in the current domain of research
         for page in self.get_search_field():
 
-            # formatting our pattern
+            # Prepare the regex pattern from UI options.
             search_pattern = self.get_needle(needle)
 
-            # formatting our page
+            # Optionally strip harakat before searching.
             page_content = self.re_harakat.sub("", self._book[page]) if self.harakat_check.isChecked() else self._book[page]
 
             # perform the regex search
@@ -515,10 +694,14 @@ class GlobalSearch(QDialog):
 
     def replace_in_code(self, needle: str, replacement: str) -> (int, int):
         """
-        Same as the search_in_code but replacing
-        :param needle: the search needle pattern
-        :param replacement: the replacement pattern
-        :return: a tuple of the number of changes and new book's length
+        Replace matches in the raw text/HTML using regex substitution.
+
+        Args:
+            needle: Search pattern.
+            replacement: Replacement string.
+
+        Returns:
+            Tuple of (number_of_changes, number_of_pages_modified).
         """
         new_book = {}
         changes = 0
@@ -543,6 +726,13 @@ class GlobalSearch(QDialog):
         return changes, len(new_book)
 
     def switch_date_search(self, state: bool):
+        """
+        Toggle the UI between text search and date search modes.
+
+        Args:
+            state: True to enable date search controls.
+        """
+        # Hide irrelevant controls when date search is enabled.
         for widget in self.search_options_layout.widgets:
             widget.setHidden(bool(state))
         self.find_field.setHidden(bool(state))
@@ -553,22 +743,35 @@ class GlobalSearch(QDialog):
         self.W_datetimePicker.setVisible(bool(state))
         self.search_button.setText(f'Search{" Date" if state else ""}')
 
-    def search_date(self, date: QDate) -> [tuple]:
+    def search_date(self, date: QDate) -> List[tuple]:
+        """
+        Search for paragraphs that contain a timestamp within a date.
+
+        Args:
+            date: Date to search for.
+
+        Returns:
+            List of tuples: (page, (time_prefix, text, tail), block_position).
+        """
+        # Collect results as (page, (time_prefix, text, tail), block_position).
         results = []
         total, perc = 0, 100.0 / len(S.LOCAL.BOOK)
 
+        # Convert date to Unix epoch bounds for the full day.
         start = int(QDateTime(date, QTime(0, 0, 0)).toMSecsSinceEpoch() / 1000)
         end = int(QDateTime(date, QTime(23, 59, 59)).toMSecsSinceEpoch() / 1000)
         document = QTextDocument()
 
         for page in S.LOCAL.BOOK:
             page_text = S.LOCAL.BOOK[page].content
+            # Find timestamp markers in paragraphs.
             for res in T.Regex.paragraph_time.finditer(page_text):
                 s, t = res.start(), int(res.groups()[0])
                 if t in range(start, end):
                     blocks = page_text.split('</p>')
                     blocks_length, block_id = 0, 0
 
+                    # Map match index to paragraph block index.
                     while blocks_length < s:
                         blocks_length += len(blocks[min(block_id, len(blocks) - 1)])
                         block_id += 1
@@ -586,9 +789,13 @@ class GlobalSearch(QDialog):
 
     def format_result(self, result: list) -> str:
         """
-        Format the results we got from the search_in_doc or search_in_code to the list
-        :param result: a tuple of three elements : (page, text, position)
-        :return: formatted result : (before match)(match)(after match)
+        Format a result tuple into a single highlighted snippet string.
+
+        Args:
+            result: Tuple of (head, match, tail) parts.
+
+        Returns:
+            A concatenated snippet with trimmed head/tail when needed.
         """
         # extract results
         h, n, t = result
@@ -603,18 +810,20 @@ class GlobalSearch(QDialog):
 
     def search(self):
         """
-        The main search wrapper which call the sub functions
+        Run a search based on the current UI options and show results.
         """
+        # Track pages that contain at least one result for summary display.
         pages = set()
 
-        # we define a new highlighted model
+        # Highlight current needle in the result list.
         model = HighlightModelItem(font=G.get_font(1.4), highlight=self.find_field.text())
         model.setParent(self)
         self.result_list.setItemDelegateForColumn(0, model)
 
-        # cleaning the list of results
+        # Start with a clean results list.
         self.result_list.clear()
 
+        # Choose search mode based on UI toggles.
         if self.date_check.isChecked():
             results = self.search_date(self.W_datetimePicker.date())
 
@@ -626,7 +835,7 @@ class GlobalSearch(QDialog):
         else:
             results = self.search_in_doc(self.find_field.text())
 
-        # for every result, we format them
+        # Format and render each result into the list widget.
         for page, result, obj in sorted(results, key=lambda x: x[0]):
             res = self.format_result(result)
 
@@ -634,73 +843,67 @@ class GlobalSearch(QDialog):
             if not self.code_search_check.isChecked():
                 res = html.unescape(res)
 
-            # adding the item widget to the list
+            # Create a row with snippet and page number.
             item = QTreeWidgetItem([res, str(page)])
             item.setData(2, 0, obj)
             item.setSizeHint(0, QSize(self.result_list.columnWidth(0), 30))
             self.result_list.addTopLevelItem(item)
 
-            # updating pages for result
+            # Remember that this page has at least one match.
             pages.add(page)
 
-        # displaying a light report of search result
+        # Display a short summary of the search.
         self.result_label.setText(f'"{self.find_field.text()}" found {len(results)} time in {len(pages)} pages')
 
     def replace(self):
         """
-        The main replace wrapper which call the sub functions
+        Run a replace operation based on current UI options and update the book.
         """
 
-        # cleaning list of results
+        # Clear existing results before replacing.
         self.result_list.clear()
 
-        # if ever the function is called without the replace is checked
+        # Guard against replace without enabling the checkbox.
         if not self.replace_check.isChecked():
             self.result_label.setText("No replacement text found")
             self.progress.setValue(0)
             return
 
         else:
-            # the both needle and replace patterns
+            # Gather needle and replacement strings from UI.
             needle, replacement = self.find_field.text(), self.replace_field.text()
 
-            # performs the needed sub function
+            # Execute replace based on "search in code" flag.
             if self.code_search_check.isChecked():
                 changes, pages = self.replace_in_code(needle, replacement)
 
             else:
                 changes, pages = 0, set()
 
-                # unlike the replace_in_code function we need to extract the count results by ourselves
+                # Count replacements manually when using QTextDocument search.
                 for p, r, o in self.search_in_doc(needle, replacement):
                     pages.add(p)
                     changes += 1
 
                 pages = len(pages)
 
-            # displaying a light report of replace
+            # Display a short summary of replacement results.
             self.result_label.setText(f'"{needle}" replaced by "{replacement}" {changes} time in {pages} pages')
 
-            # updating parent's elements
-            # TODO: replace all this stuff by a signal
-
-            # updating the current document page
-            if S.LOCAL.page in self._book:
-                self.parent().typer.setHtml(self._book[S.LOCAL.page])
-
-            S.LOCAL.BOOK.update(self._book)
+            # Update editor content and book cache via signal.
+            self.bookUpdated.emit(self._book, S.LOCAL.page)
 
     def itemClicked(self, item: QTreeWidgetItem):
         """
-        if an element is clicked in the list, we go to the page
+        Navigate to the page and position for the selected result.
         """
-        # gettin QTreeWidget data
+        # Extract saved cursor position from the item.
         pos = item.data(2, 0)
 
         S.LOCAL.page = int(item.text(1))
 
         if pos:
-            # we move inside the document
+            # Move cursor to the result position and select the word.
             tc = self.parent().typer.textCursor()
             tc.setPosition(pos, QTextCursor.MoveMode.MoveAnchor)
             tc.select(QTextCursor.SelectionType.WordUnderCursor)
@@ -710,8 +913,7 @@ class GlobalSearch(QDialog):
 
     def show(self):
         """
-        Getting the last book from parent when showing up
-        :return:
+        Refresh the working book snapshot before showing the dialog.
         """
         self._book = copy.copy(S.LOCAL.BOOK.getBook())
         self._book[S.LOCAL.page] = self.parent().typer.toHtml()
@@ -722,8 +924,11 @@ class GlobalSearch(QDialog):
 
 class Settings(QDialog):
     """
-    A settings window
-    TODO: everything needs to be done here, should be in two parts ; globals, and for the current doc
+    Settings dialog for global and document-level preferences.
+
+    The dialog groups settings into global, local (document), and Tahsin
+    sections. Changes are applied immediately to `S.GLOBAL` or `S.LOCAL`
+    and reflected in the running UI where appropriate.
     """
     _win: QMainWindow
     _doc: QTextDocument
@@ -731,6 +936,13 @@ class Settings(QDialog):
     verbose_eq = [CRITICAL, ERROR, WARNING, INFO, DEBUG, NOTSET]
 
     def __init__(self, parent=None, typer=None):
+        """
+        Build the settings dialog and wire all preference controls.
+
+        Args:
+            parent: Main window owning the dialog.
+            typer: Active QTextEdit for the current document.
+        """
         super(Settings, self).__init__(parent)
 
         self.setWindowTitle(G.SHORTCUT['settings'].hint)
@@ -739,52 +951,111 @@ class Settings(QDialog):
         self._win = parent
         self._typer = typer
         self._doc = self._typer.document()
-        self.setFixedSize(600, 500)
+        self.setFixedWidth(600)
 
-        L_main = QGridLayout()
+        self.content = QWidget()
+        L_main = QVBoxLayout()
         L_main.setAlignment(Qt.AlignmentFlag.AlignTop)
         L_main.setSpacing(0)
         L_main.setContentsMargins(2, 2, 2, 2)
+        self.content.setLayout(L_main)
+
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setWidget(self.content)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.addWidget(self.scroll_area)
 
         # GLOBAL SETTINGS
-        self.G_global = QGroupBox('Global Settings')
+        self.G_global = QGroupBox(G.tr('settings.group_global'))
         self.L_global = QVBoxLayout()
         self.L_global.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.L_global.setSpacing(0)
         self.L_global.setContentsMargins(2, 2, 2, 2)
         self.G_global.setLayout(self.L_global)
 
-        self.theme, = self.addOption('Themes', self.L_global, QComboBox())
+        self.lang_label, self.lang = self.addOption(G.tr('settings.language'), self.L_global, QComboBox())
+        self.langs = G.list_langs()
+        if self.langs:
+            self.lang_keys = [lang['short'] for lang in self.langs]
+            self.lang.addItems([lang['full'] for lang in self.langs])
+        else:
+            self.lang_keys = [S.GLOBAL.lang]
+            self.lang.addItem(S.GLOBAL.lang)
+            self.lang.setEnabled(False)
+        self.lang.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'lang'))
+
+        self.theme_label, self.theme = self.addOption(G.tr('settings.theme'), self.L_global, QComboBox())
         themes = [s for s in S.GLOBAL.themes.keys()]
         self.theme.addItems(themes)
         self.theme.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'theme'))
 
-        self.minimum_word_length, = self.addOption(
-            "Minimum suggestion word's length",
+        self.minimum_word_length_label, self.minimum_word_length = self.addOption(
+            G.tr("settings.minimum_word_length"),
             self.L_global,
             QSpinBox()
         )
         self.minimum_word_length.valueChanged.connect(partial(self.updateGlobalSettings, 'minimum_word_length'))
 
         self.font_families = QFontDatabase.families()
-        self.arabic_font_family, = self.addOption(
-            'Arabic Font',
+        self.arabic_font_family_label, self.arabic_font_family = self.addOption(
+            G.tr('settings.arabic_font_family'),
             self.L_global,
             QComboBox()
         )
         self.arabic_font_family.addItems(self.font_families)
         self.arabic_font_family.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'arabic_font_family'))
 
-        self.latin_font_family, = self.addOption(
-            'Latin Font',
+        self.latin_font_family_label, self.latin_font_family = self.addOption(
+            G.tr('settings.latin_font_family'),
             self.L_global,
             QComboBox()
         )
         self.latin_font_family.addItems(self.font_families)
         self.latin_font_family.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'latin_font_family'))
 
-        self.audio_record_path, self.audio_record_path_browse = self.addOption(
-            'Audio Record Path',
+        self.emoji_size_label, self.emoji_size = self.addOption(
+            G.tr('settings.emoji_size'),
+            self.L_global,
+            QDoubleSpinBox()
+        )
+        self.emoji_size.setDecimals(2)
+        self.emoji_size.setRange(0.4, 2.0)
+        self.emoji_size.setSingleStep(0.05)
+        self.emoji_size.valueChanged.connect(partial(self.updateGlobalSettings, 'emoji_size'))
+
+        self.emoji_weight_label, self.emoji_weight = self.addOption(
+            G.tr('settings.emoji_weight'),
+            self.L_global,
+            QSpinBox()
+        )
+        self.emoji_weight.setRange(1, 99)
+        self.emoji_weight.setSingleStep(1)
+        self.emoji_weight.valueChanged.connect(partial(self.updateGlobalSettings, 'emoji_weight'))
+
+        self.toolbar_size_label, self.toolbar_size = self.addOption(
+            G.tr('settings.toolbar_size'),
+            self.L_global,
+            QSpinBox()
+        )
+        self.toolbar_size.setRange(20, 64)
+        self.toolbar_size.setSingleStep(1)
+        self.toolbar_size.valueChanged.connect(partial(self.updateGlobalSettings, 'toolbar_size'))
+
+        self.text_toolbar_size_label, self.text_toolbar_size = self.addOption(
+            G.tr('settings.text_toolbar_size'),
+            self.L_global,
+            QSpinBox()
+        )
+        self.text_toolbar_size.setRange(16, 48)
+        self.text_toolbar_size.setSingleStep(1)
+        self.text_toolbar_size.valueChanged.connect(partial(self.updateGlobalSettings, 'text_toolbar_size'))
+
+        self.audio_record_path_label, self.audio_record_path, self.audio_record_path_browse = self.addOption(
+            G.tr('settings.audio_record_path'),
             self.L_global,
             QLabel(),
             QPushButton('...')
@@ -793,16 +1064,16 @@ class Settings(QDialog):
         self.audio_record_path_browse.setFixedWidth(35)
         self.audio_record_path_browse.clicked.connect(partial(self.updateGlobalSettings, 'audio_record_path'))
 
-        self.audio_devices, = self.addOption(
-            'Audio Input Devices',
+        self.audio_devices_label, self.audio_devices = self.addOption(
+            G.tr('settings.audio_input_devices'),
             self.L_global,
             QComboBox()
         )
         self.audio_devices.addItems(G.audio_input_devices_names)
         self.audio_devices.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'audio_input_device'))
 
-        self.audio_sample_rate, = self.addOption(
-            'Audio Sample Rate',
+        self.audio_sample_rate_label, self.audio_sample_rate = self.addOption(
+            G.tr('settings.audio_sample_rate'),
             self.L_global,
             QComboBox()
         )
@@ -810,14 +1081,14 @@ class Settings(QDialog):
         self.audio_sample_rate.addItems(map(str, self.sample_rates))
         self.audio_sample_rate.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'audio_sample_rate'))
 
-        self.update_default_path_box = self.addGlobalOption('update_default_path', 'Update default path')
-        self.toolbar = self.addGlobalOption('toolbar', 'Main toolbar visible')
-        self.text_toolbar = self.addGlobalOption('text_toolbar', 'Text toolbar visible')
+        self.update_default_path_box = self.addGlobalOption('update_default_path', G.tr('settings.update_default_path'))
+        self.toolbar = self.addGlobalOption('toolbar', G.tr('settings.toolbar'))
+        self.text_toolbar = self.addGlobalOption('text_toolbar', G.tr('settings.text_toolbar'))
 
-        self.auto_load_box = self.addGlobalOption('auto_load', 'Automatically load previous file')
+        self.auto_load_box = self.addGlobalOption('auto_load', G.tr('settings.auto_load'))
 
-        self.verbose_level, = self.addOption(
-            'Verbose Level',
+        self.verbose_level_label, self.verbose_level = self.addOption(
+            G.tr('settings.verbose_level'),
             self.L_global,
             QComboBox()
         )
@@ -825,50 +1096,264 @@ class Settings(QDialog):
         self.verbose_level.setCurrentIndex(self.verbose_eq.index(G.__debug_level__))
         self.verbose_level.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'verbose_level'))
 
-        self.check_grammar_box = self.addGlobalOption('check_grammar', 'Enable Grammar Checking')
-        self.check_fast_typing_box = self.addGlobalOption('check_fast_typing', 'Enable Fast Typing Checking')
+        self.check_grammar_box = self.addGlobalOption('check_grammar', G.tr('settings.check_grammar'))
+        self.check_fast_typing_box = self.addGlobalOption('check_fast_typing', G.tr('settings.check_fast_typing'))
 
         # self.atom_server
 
+        # TAHSIN SETTINGS
+        self.G_tahsin = QGroupBox(G.tr('settings.group_tahsin'))
+        self.L_tahsin = QVBoxLayout()
+        self.L_tahsin.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_tahsin.setSpacing(0)
+        self.L_tahsin.setContentsMargins(2, 2, 2, 2)
+        self.G_tahsin.setLayout(self.L_tahsin)
+
+        self.G_tahsin_general = QGroupBox(G.tr('settings.tahsin_general'))
+        self.L_tahsin_general = QVBoxLayout()
+        self.L_tahsin_general.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_tahsin_general.setSpacing(0)
+        self.L_tahsin_general.setContentsMargins(2, 2, 2, 2)
+        self.G_tahsin_general.setLayout(self.L_tahsin_general)
+
+        self.tahsin_host_label, self.tahsin_host = self.addOption(
+            G.tr('settings.tahsin_host'),
+            self.L_tahsin_general,
+            QLineEdit()
+        )
+        self.tahsin_host.editingFinished.connect(
+            partial(self.updateTahsinSettingsFromWidget, 'General', 'host', self.tahsin_host)
+        )
+
+        self.tahsin_port_label, self.tahsin_port = self.addOption(
+            G.tr('settings.tahsin_port'),
+            self.L_tahsin_general,
+            QSpinBox()
+        )
+        self.tahsin_port.setRange(1, 65535)
+        self.tahsin_port.valueChanged.connect(partial(self.updateTahsinSettings, 'General', 'port'))
+
+        self.tahsin_auto_correct_label, self.tahsin_auto_correct = self.addOption(
+            G.tr('settings.tahsin_auto_correct'),
+            self.L_tahsin_general,
+            QCheckBox()
+        )
+        self.tahsin_auto_correct.clicked.connect(partial(self.updateTahsinSettings, 'General', 'auto_correct'))
+
+        self.tahsin_temperature_inc_label, self.tahsin_temperature_inc = self.addOption(
+            G.tr('settings.tahsin_temperature_inc'),
+            self.L_tahsin_general,
+            QDoubleSpinBox()
+        )
+        self.tahsin_temperature_inc.setDecimals(2)
+        self.tahsin_temperature_inc.setRange(0.0, 5.0)
+        self.tahsin_temperature_inc.setSingleStep(0.05)
+        self.tahsin_temperature_inc.valueChanged.connect(
+            partial(self.updateTahsinSettings, 'General', 'temperature_inc')
+        )
+
+        self.G_tahsin_llm = QGroupBox(G.tr('settings.tahsin_llm'))
+        self.L_tahsin_llm = QVBoxLayout()
+        self.L_tahsin_llm.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_tahsin_llm.setSpacing(0)
+        self.L_tahsin_llm.setContentsMargins(2, 2, 2, 2)
+        self.G_tahsin_llm.setLayout(self.L_tahsin_llm)
+
+        self.tahsin_model_label, self.tahsin_model = self.addOption(
+            G.tr('settings.tahsin_model'),
+            self.L_tahsin_llm,
+            QLineEdit()
+        )
+        self.tahsin_model.editingFinished.connect(
+            partial(self.updateTahsinSettingsFromWidget, 'LLM', 'model', self.tahsin_model)
+        )
+
+        self.tahsin_system_label, self.tahsin_system = self.addOption(
+            G.tr('settings.tahsin_system'),
+            self.L_tahsin_llm,
+            QLineEdit()
+        )
+        self.tahsin_system.editingFinished.connect(
+            partial(self.updateTahsinSettingsFromWidget, 'LLM', 'system', self.tahsin_system)
+        )
+
+        self.tahsin_temperature_label, self.tahsin_temperature = self.addOption(
+            G.tr('settings.tahsin_temperature'),
+            self.L_tahsin_llm,
+            QDoubleSpinBox()
+        )
+        self.tahsin_temperature.setDecimals(2)
+        self.tahsin_temperature.setRange(0.0, 5.0)
+        self.tahsin_temperature.setSingleStep(0.05)
+        self.tahsin_temperature.valueChanged.connect(
+            partial(self.updateTahsinSettings, 'LLM', 'temperature')
+        )
+
+        self.tahsin_use_previous_label, self.tahsin_use_previous = self.addOption(
+            G.tr('settings.tahsin_use_previous'),
+            self.L_tahsin_llm,
+            QCheckBox()
+        )
+        self.tahsin_use_previous.clicked.connect(partial(self.updateTahsinSettings, 'LLM', 'use_previous'))
+
+        self.G_tahsin_ollama = QGroupBox(G.tr('settings.tahsin_ollama'))
+        self.L_tahsin_ollama = QVBoxLayout()
+        self.L_tahsin_ollama.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_tahsin_ollama.setSpacing(0)
+        self.L_tahsin_ollama.setContentsMargins(2, 2, 2, 2)
+        self.G_tahsin_ollama.setLayout(self.L_tahsin_ollama)
+
+        self.tahsin_mirostat_label, self.tahsin_mirostat = self.addOption(
+            G.tr('settings.tahsin_mirostat'),
+            self.L_tahsin_ollama,
+            QSpinBox()
+        )
+        self.tahsin_mirostat.setRange(0, 2)
+        self.tahsin_mirostat.valueChanged.connect(partial(self.updateTahsinSettings, 'OLLAMA_PARAMS', 'mirostat'))
+
+        self.tahsin_num_ctx_label, self.tahsin_num_ctx = self.addOption(
+            G.tr('settings.tahsin_num_ctx'),
+            self.L_tahsin_ollama,
+            QSpinBox()
+        )
+        self.tahsin_num_ctx.setRange(128, 65536)
+        self.tahsin_num_ctx.setSingleStep(128)
+        self.tahsin_num_ctx.valueChanged.connect(partial(self.updateTahsinSettings, 'OLLAMA_PARAMS', 'num_ctx'))
+
+        self.L_tahsin.addWidget(self.G_tahsin_general)
+        self.L_tahsin.addWidget(self.G_tahsin_llm)
+        self.L_tahsin.addWidget(self.G_tahsin_ollama)
+
         # LOCAL SETTINGS
-        self.G_local = QGroupBox('Local Settings')
+        self.G_local = QGroupBox(G.tr('settings.group_local'))
         self.L_local = QVBoxLayout()
         self.L_local.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.L_local.setSpacing(0)
         self.L_local.setContentsMargins(2, 2, 2, 2)
         self.G_local.setLayout(self.L_local)
 
-        self.connected_box = self.addLocalOption('connected', 'Connect to PDF\'s pages')
-        self.audio_map = self.addLocalOption('audio_map', 'Display Audio Map')
-        self.viewer_external_box = self.addLocalOption('viewer_external', 'External PDF Viewer Frame')
-        self.viewer_invert_box = self.addLocalOption('viewer_invert', 'Invert PDF Viewer Colors')
+        self.connected_box = self.addLocalOption('connected', G.tr('settings.connected'))
+        self.audio_map = self.addLocalOption('audio_map', G.tr('settings.audio_map'))
+        self.viewer_external_box = self.addLocalOption('viewer_external', G.tr('settings.viewer_external'))
+        self.viewer_invert_box = self.addLocalOption('viewer_invert', G.tr('settings.viewer_invert'))
 
-        L_main.addWidget(self.G_global)
-        L_main.addWidget(self.G_local)
-        self.setLayout(L_main)
+        self.tabs = QTabWidget()
+        self.tab_global = self.tabs.addTab(self.G_global, G.tr('settings.group_global'))
+        self.tab_tahsin = self.tabs.addTab(self.G_tahsin, G.tr('settings.group_tahsin'))
+        self.tab_local = self.tabs.addTab(self.G_local, G.tr('settings.group_local'))
+
+        L_main.addWidget(self.tabs)
+        self.setLayout(layout)
+
+        self.applyLang()
 
     @staticmethod
     def addOption(nice_name: str, layout: QVBoxLayout, *objs):
-        layout.addLayout(LineLayout(None, nice_name, *objs))
-        return objs
+        """
+        Create a labeled option row and add it to a layout.
+
+        Args:
+            nice_name: User-facing label text.
+            layout: Parent layout to append to.
+            *objs: Widgets to place on the row.
+
+        Returns:
+            Tuple of (label, *objs) for convenient unpacking.
+        """
+        label = QLabel(nice_name)
+        layout.addLayout(LineLayout(None, label, *objs))
+        return (label, *objs)
 
     def addLocalOption(self, name: str, nice_name: str):
-        checkbox, = self.addOption(nice_name, self.L_local, QCheckBox())
+        """
+        Create a local (document) boolean option bound to settings.
+
+        Args:
+            name: Local setting key.
+            nice_name: User-facing label text.
+        """
+        checkbox = QCheckBox()
+        checkbox.setText(nice_name)
+        self.L_local.addLayout(LineLayout(None, checkbox))
         checkbox.clicked.connect(partial(self.updateLocalSettings, name))
         return checkbox
 
     def addGlobalOption(self, name: str, nice_name: str):
-        checkbox, = self.addOption(nice_name, self.L_global, QCheckBox())
+        """
+        Create a global boolean option bound to settings.
+
+        Args:
+            name: Global setting key.
+            nice_name: User-facing label text.
+        """
+        checkbox = QCheckBox()
+        checkbox.setText(nice_name)
+        self.L_global.addLayout(LineLayout(None, checkbox))
         checkbox.clicked.connect(partial(self.updateGlobalSettings, name))
         return checkbox
 
+    def applyLang(self):
+        """Apply the current translation strings to all labels."""
+        self.G_global.setTitle(G.tr('settings.group_global'))
+        self.G_local.setTitle(G.tr('settings.group_local'))
+        self.tabs.setTabText(self.tab_global, G.tr('settings.group_global'))
+        self.tabs.setTabText(self.tab_tahsin, G.tr('settings.group_tahsin'))
+        self.tabs.setTabText(self.tab_local, G.tr('settings.group_local'))
+
+        self.lang_label.setText(G.tr('settings.language'))
+        self.theme_label.setText(G.tr('settings.theme'))
+        self.minimum_word_length_label.setText(G.tr('settings.minimum_word_length'))
+        self.arabic_font_family_label.setText(G.tr('settings.arabic_font_family'))
+        self.latin_font_family_label.setText(G.tr('settings.latin_font_family'))
+        self.emoji_size_label.setText(G.tr('settings.emoji_size'))
+        self.emoji_weight_label.setText(G.tr('settings.emoji_weight'))
+        self.toolbar_size_label.setText(G.tr('settings.toolbar_size'))
+        self.text_toolbar_size_label.setText(G.tr('settings.text_toolbar_size'))
+        self.audio_record_path_label.setText(G.tr('settings.audio_record_path'))
+        self.audio_devices_label.setText(G.tr('settings.audio_input_devices'))
+        self.audio_sample_rate_label.setText(G.tr('settings.audio_sample_rate'))
+        self.verbose_level_label.setText(G.tr('settings.verbose_level'))
+
+        self.update_default_path_box.setText(G.tr('settings.update_default_path'))
+        self.toolbar.setText(G.tr('settings.toolbar'))
+        self.text_toolbar.setText(G.tr('settings.text_toolbar'))
+        self.auto_load_box.setText(G.tr('settings.auto_load'))
+        self.check_grammar_box.setText(G.tr('settings.check_grammar'))
+        self.check_fast_typing_box.setText(G.tr('settings.check_fast_typing'))
+
+        self.G_tahsin.setTitle(G.tr('settings.group_tahsin'))
+        self.G_tahsin_general.setTitle(G.tr('settings.tahsin_general'))
+        self.G_tahsin_llm.setTitle(G.tr('settings.tahsin_llm'))
+        self.G_tahsin_ollama.setTitle(G.tr('settings.tahsin_ollama'))
+        self.tahsin_host_label.setText(G.tr('settings.tahsin_host'))
+        self.tahsin_port_label.setText(G.tr('settings.tahsin_port'))
+        self.tahsin_auto_correct_label.setText(G.tr('settings.tahsin_auto_correct'))
+        self.tahsin_temperature_inc_label.setText(G.tr('settings.tahsin_temperature_inc'))
+        self.tahsin_model_label.setText(G.tr('settings.tahsin_model'))
+        self.tahsin_system_label.setText(G.tr('settings.tahsin_system'))
+        self.tahsin_temperature_label.setText(G.tr('settings.tahsin_temperature'))
+        self.tahsin_use_previous_label.setText(G.tr('settings.tahsin_use_previous'))
+        self.tahsin_mirostat_label.setText(G.tr('settings.tahsin_mirostat'))
+        self.tahsin_num_ctx_label.setText(G.tr('settings.tahsin_num_ctx'))
+
+        self.connected_box.setText(G.tr('settings.connected'))
+        self.audio_map.setText(G.tr('settings.audio_map'))
+        self.viewer_external_box.setText(G.tr('settings.viewer_external'))
+        self.viewer_invert_box.setText(G.tr('settings.viewer_invert'))
+
     def updateLocalSettings(self, domain, state):
         """
-        TODO: change everything, we should call a function like that but trigger signals to the parent instead
+        Apply a document-level setting change and update the UI.
+
+        Args:
+            domain: Local setting key to update.
+            state: New value (bool or int depending on control).
         """
+        # Normalize boolean values to int when coming from Qt widgets.
         if isinstance(state, bool):
             state = int(state)
 
+        # Prevent enabling PDF-dependent settings when no reference is linked.
         if state and not S.LOCAL.PDF:
             QMessageBox.critical(
                 None,
@@ -877,6 +1362,7 @@ class Settings(QDialog):
             )
             return
 
+        # Switch connected mode (PDF-linked editing) and refresh views.
         if domain == 'connected':
             S.LOCAL.connected = state
             if state:
@@ -889,10 +1375,12 @@ class Settings(QDialog):
                 self._win.typer.setTextCursor(tc)
                 self._win.typer.ensureCursorVisible()
 
+        # Toggle external viewer dock behavior.
         elif domain == 'viewer_external':
             S.LOCAL.viewer_external = state
             self._win.dockViewer(not state)
 
+        # Enable or disable the audio map overlay.
         elif domain == 'audio_map':
             S.LOCAL.W_lineGraph = state
             if state:
@@ -900,55 +1388,102 @@ class Settings(QDialog):
             else:
                 self._win.typer.disableAudioMap()
 
+        # Toggle inverted viewer palette.
         elif domain == 'viewer_invert':
             S.LOCAL.viewer_invert = state
             self._win.viewer.redrawPixmap(self._win.viewer.current_page)
 
+        # Persist the updated local setting.
         S.LOCAL.saveSetting(domain)
 
     def updateGlobalSettings(self, domain, state):
         """
-        TODO: cf Local remarks
+        Apply a global setting change and update dependent UI elements.
+
+        Args:
+            domain: Global setting key to update.
+            state: New value (bool/int/string depending on control).
         """
+        # Update logging verbosity and logger level.
         if domain == 'verbose_level':
             G.__debug_level__ = self.verbose_eq[state]
             G.logger.setLevel(self.verbose_eq[state])
 
+        # Switch application theme and let UI refresh accordingly.
         elif domain == 'theme':
             S.GLOBAL.setTheme(self.theme.itemText(state))
 
+        # Update localization and refresh all translated labels.
+        elif domain == 'lang':
+            if 0 <= state < len(self.lang_keys):
+                S.GLOBAL.setLang(self.lang_keys[state])
+                self.applyLang()
+                self._win.refreshUI()
+
+        # Toggle whether the default path updates after file operations.
         elif domain == 'update_default_path':
             S.GLOBAL.update_default_path = state
 
+        # Toggle automatic project loading at startup.
         elif domain == 'auto_load':
             S.GLOBAL.auto_load = state
 
+        # Update minimum word length used by dictionaries and analyzers.
         elif domain == 'minimum_word_length':
             # S.LOCAL.DICT.save()
             S.GLOBAL.minimum_word_length = state
             # S.LOCAL.DICT = S.LOCAL.Dict(S.LOCAL.db, S.LOCAL.cursor)
 
+        # Update Arabic font family and refresh UI.
         elif domain == 'arabic_font_family':
             S.GLOBAL.arabic_font_family = self.arabic_font_family.itemText(state)
             self._win.refreshUI()
 
+        # Update Latin font family and refresh UI.
         elif domain == 'latin_font_family':
             S.GLOBAL.latin_font_family = self.latin_font_family.itemText(state)
             self._win.refreshUI()
 
+        # Adjust emoji sizing and refresh UI.
+        elif domain == 'emoji_size':
+            S.GLOBAL.emoji_size = float(state)
+            G.__emoji_scale__ = S.GLOBAL.emoji_size
+            self._win.refreshUI()
+
+        # Adjust emoji weight and refresh UI.
+        elif domain == 'emoji_weight':
+            S.GLOBAL.emoji_weight = int(state)
+            G.__emoji_weight__ = S.GLOBAL.emoji_weight
+            self._win.refreshUI()
+
+        # Apply toolbar icon size.
+        elif domain == 'toolbar_size':
+            S.GLOBAL.toolbar_size = int(state)
+            self._win.toolbar.applySize(S.GLOBAL.toolbar_size)
+
+        # Apply text toolbar icon size.
+        elif domain == 'text_toolbar_size':
+            S.GLOBAL.text_toolbar_size = int(state)
+            self._win.text_toolbar.applySize(S.GLOBAL.text_toolbar_size)
+
+        # Toggle main toolbar visibility.
         elif domain == 'toolbar':
             S.GLOBAL.toolbar = state
             self._win.toolbar.setVisible(state)
 
+        # Toggle text toolbar visibility.
         elif domain == 'text_toolbar':
             S.GLOBAL.text_toolbar = state
             self._win.text_toolbar.setVisible(state)
 
+        # Update the selected audio input device.
         elif domain == 'audio_input_device':
             S.GLOBAL.audio_input_device = self.audio_devices.itemText(state)
 
+        # Update the sample rate, with device capability validation.
         elif domain == 'audio_sample_rate':
             sample_rate = int(self.audio_sample_rate.itemText(state))
+            # Guard against device limits to avoid invalid capture settings.
             if sample_rate > G.audio_input_devices[S.GLOBAL.audio_input_device]['sample']:
                 QMessageBox.critical(
                     None,
@@ -961,6 +1496,7 @@ class Settings(QDialog):
 
             S.GLOBAL.audio_sample_rate = sample_rate
 
+        # Let user choose the audio recording folder.
         elif domain == 'audio_record_path':
             dialog = QFileDialog(None, 'Audio Record Path', S.GLOBAL.audio_record_path)
 
@@ -972,13 +1508,16 @@ class Settings(QDialog):
                 S.GLOBAL.setAudioRecordPath(dialog.selectedFiles()[0])
                 self.audio_record_path.setText(S.GLOBAL.audio_record_path)
 
+        # Toggle fast-typing validation.
         elif domain == 'check_fast_typing':
             S.GLOBAL.check_fast_typing = state
 
+        # Toggle grammar checking and (re)run analysis on current text.
         elif domain == 'check_grammar':
             S.GLOBAL.check_grammar = state
 
             def forward_analysis(*args, **kwargs):
+                """Forward grammar analysis results to the UI thread."""
                 S.GLOBAL.CORPUS.get_solutions(*args, **kwargs)
                 self._win.typer.W_syntaxHighlighter.rehighlight()
                 self._win.typer.update()
@@ -992,15 +1531,61 @@ class Settings(QDialog):
                 uniq='grammar_note'
             )
 
+        # Persist global setting (except verbose level, handled separately).
         if domain != 'verbose_level':
             S.GLOBAL.saveSetting(domain)
 
+    def saveTahsinSettings(self):
+        """Persist Tahsin settings to the backing YAML config."""
+        settings = S.GLOBAL._yaml_read()
+        settings['tahsin'] = copy.deepcopy(S.GLOBAL.tahsin.sections)
+        S.GLOBAL._yaml_write(settings)
+
+    def updateTahsinSettings(self, section, key, value):
+        """
+        Update a Tahsin setting key and persist the change.
+
+        Args:
+            section: Settings section name (e.g., "General", "LLM").
+            key: Setting key within the section.
+            value: New value to store.
+        """
+        if section not in S.GLOBAL.tahsin.sections:
+            S.GLOBAL.tahsin.sections[section] = {}
+        S.GLOBAL.tahsin.sections[section][key] = value
+        self.saveTahsinSettings()
+
+    def updateTahsinSettingsFromWidget(self, section, key, widget):
+        """
+        Update a Tahsin setting using a widget's current text.
+
+        Args:
+            section: Settings section name.
+            key: Setting key within the section.
+            widget: Widget providing a `.text()` or `.toPlainText()` value.
+        """
+        if isinstance(widget, QLineEdit):
+            value = widget.text()
+        elif isinstance(widget, QTextEdit):
+            value = widget.toPlainText()
+        else:
+            return
+        self.updateTahsinSettings(section, key, value)
+
     def show(self):
+        """Populate current settings values before showing the dialog."""
+        # Sync UI widgets with stored global values.
+        if self.lang_keys and S.GLOBAL.lang in self.lang_keys:
+            self.lang.setCurrentIndex(self.lang_keys.index(S.GLOBAL.lang))
         self.theme.setCurrentIndex(list(S.GLOBAL.themes.keys()).index(S.GLOBAL.theme))
         self.toolbar.setChecked(S.GLOBAL.toolbar)
         self.text_toolbar.setChecked(S.GLOBAL.text_toolbar)
         self.arabic_font_family.setCurrentIndex(self.font_families.index(S.GLOBAL.arabic_font_family))
         self.latin_font_family.setCurrentIndex(self.font_families.index(S.GLOBAL.latin_font_family))
+        self.emoji_size.setValue(S.GLOBAL.emoji_size)
+        self.emoji_weight.setValue(S.GLOBAL.emoji_weight)
+        self.toolbar_size.setValue(S.GLOBAL.toolbar_size)
+        self.text_toolbar_size.setValue(S.GLOBAL.text_toolbar_size)
         self.audio_record_path.setText(S.GLOBAL.audio_record_path)
         self.audio_devices.setCurrentIndex(G.audio_input_devices_names.index(S.GLOBAL.audio_input_device))
         self.audio_sample_rate.setCurrentIndex(self.sample_rates.index(S.GLOBAL.audio_sample_rate))
@@ -1010,6 +1595,22 @@ class Settings(QDialog):
         self.check_grammar_box.setChecked(S.GLOBAL.check_grammar)
         self.check_fast_typing_box.setChecked(S.GLOBAL.check_fast_typing)
 
+        # Populate Tahsin (LLM) configuration.
+        self.tahsin_host.setText(str(S.GLOBAL.tahsin.General.get('host', '')))
+        self.tahsin_port.setValue(int(S.GLOBAL.tahsin.General.get('port', 0)))
+        self.tahsin_auto_correct.setChecked(bool(S.GLOBAL.tahsin.General.get('auto_correct', False)))
+        self.tahsin_temperature_inc.setValue(float(S.GLOBAL.tahsin.General.get('temperature_inc', 0.0)))
+
+        self.tahsin_model.setText(str(S.GLOBAL.tahsin.LLM.get('model', '')))
+        self.tahsin_system.setText(str(S.GLOBAL.tahsin.LLM.get('system', '')))
+        self.tahsin_temperature.setValue(float(S.GLOBAL.tahsin.LLM.get('temperature', 0.0)))
+        self.tahsin_use_previous.setChecked(bool(S.GLOBAL.tahsin.LLM.get('use_previous', False)))
+
+        # Populate OLLAMA parameter controls.
+        self.tahsin_mirostat.setValue(int(S.GLOBAL.tahsin.OLLAMA_PARAMS.get('mirostat', 0)))
+        self.tahsin_num_ctx.setValue(int(S.GLOBAL.tahsin.OLLAMA_PARAMS.get('num_ctx', 2048)))
+
+        # Populate local (document) settings.
         self.audio_map.setChecked(S.LOCAL.audio_map)
         self.connected_box.setChecked(S.LOCAL.connected)
         self.connected_box.setEnabled(S.LOCAL.hasPDF())
@@ -1021,15 +1622,23 @@ class Settings(QDialog):
 
 class Navigator(QDialog):
     """
-    It displays a resume list of the pages typed inside a whole PDF : for instance :
-     if we typed pages 5 to 10 and 45 to 60 it'll display a list of theses two blocks
-     with buttons allowing to directly go at the beginning or end of the block
+    Summarize typed page ranges and allow quick navigation.
+
+    The dialog scans the current book and builds contiguous blocks of
+    non-empty pages, then provides buttons to jump to the start/end of
+    each block.
     """
     color_sequence = ['CC99C9', '9EC1CF', '9EE09E', 'FDFD97', 'FEB144', 'FF6663']
     current_color = 0
     current_title = ''
 
     def __init__(self, parent):
+        """
+        Build the navigator UI.
+
+        Args:
+            parent: Main window owning the dialog.
+        """
         super(Navigator, self).__init__(parent)
 
         # UI stuffs
@@ -1050,9 +1659,16 @@ class Navigator(QDialog):
         self.propagateFont()
 
     def propagateFont(self):
+        """Apply the application font to the dialog."""
         self.setFont(G.get_font())
 
     def evalCurrentColor(self, new_title=''):
+        """
+        Rotate through the color sequence when the title changes.
+
+        Args:
+            new_title: Section title used to decide color changes.
+        """
         if new_title != self.current_title:
             self.current_color += 1
             self.current_title = new_title
@@ -1061,17 +1677,20 @@ class Navigator(QDialog):
 
     def addLine(self, start, end, start_title='', end_title=''):
         """
-        after we got every parameters of the line, we add all the widgets in a new QHBoxLayout
-        :param start: the start page's number
-        :param end: the end page's number
-        :param start_title: the name of the start surat
-        :param end_title: name of the ending surat
+        Add a navigation row for a contiguous page block.
+
+        Args:
+            start: Start page number.
+            end: End page number.
+            start_title: Title/label for the start page.
+            end_title: Title/label for the end page.
         """
         line = QHBoxLayout()
         line.setSpacing(0)
         line.setContentsMargins(0, 0, 0, 0)
 
         def goto_page(page):
+            """Set the current page in the local state."""
             S.LOCAL.page = page
 
         # if page range is wider than 1
@@ -1108,13 +1727,13 @@ class Navigator(QDialog):
 
     def buildMap(self):
         """
-        this scan the given book dict and determine the corresponding pages' blocks
+        Scan the book and build contiguous blocks of non-empty pages.
         """
         # abort if there is no page
         if not S.LOCAL.BOOK or not len(S.LOCAL.BOOK):
             return
 
-        # this should delete everything but doesn't work completly
+        # Clear existing layouts (best-effort).
         # FIXME: QLabel artifacts
         # looping through all layout children
         for i in reversed(range(self.L_main.count())):
@@ -1124,38 +1743,38 @@ class Navigator(QDialog):
             except AttributeError:
                 pass
 
-        # we find all the surats names
+        # Find surat headers to label blocks.
         header_matcher = re.compile(r'-state:(97|981|982);.*?ff;\">(.*?)<', re.MULTILINE)
 
-        # preparing the vars
+        # Collect non-empty pages and their titles.
         pages = set()
         pages_title = {}
 
-        # create a temporary QTextDocument to store the HTML code of the page
+        # Use QTextDocument to extract visible text for empty-page detection.
         tmp_doc = QTextDocument()
 
         # for every page, we store to the temp doc
         for i in S.LOCAL.BOOK:
             tmp_doc.setHtml(S.LOCAL.BOOK[i].content)
 
-            # we try to find all surats
+            # Extract the last header in the page to use as a label.
             match_surat = header_matcher.findall(S.LOCAL.BOOK[i].content)
 
             # if ever we got one or more, adding the last in the page
             if match_surat:
                 pages_title[i] = match_surat[-1][1]
 
-            # getting all non-empty page
+            # Consider a page "filled" if it has visible text.
             # TODO: improve empty page detection with the function in PDF library
             if tmp_doc.toPlainText() != '':
                 pages.add(i)
 
-        # we'll store every blocks we meet, in a tuple
+        # Store contiguous blocks as [start, end, start_title, end_title].
         blocks = [[0, 0, '', '']]
         i = 0
         current_title = ''
 
-        # for every pages from 0 to the max value
+        # Walk all page indices up to the last filled page.
         while i <= max(pages):
 
             # if page exists
@@ -1164,29 +1783,28 @@ class Navigator(QDialog):
                 if i in pages_title:
                     current_title = pages_title[i]
 
-                # this means a new block has started since the previous one was empty
+                # Start a new block when previous page was empty.
                 if (i - 1) not in pages:
                     blocks[-1][0] = i
                     blocks[-1][2] = current_title
 
-                # expanding the current block whatsoever
+                # Extend the current block to this page.
                 blocks[-1][1] = i
                 blocks[-1][3] = current_title
 
-            # if the previous one was not empty and the current one is, we 'cut' the current block
-            # and append a new one to the list so it'll be the current one (blocks[-1])
+            # Close a block when we hit an empty page.
             elif (i - 1) in pages:
                 blocks.append([0, 0, '', ''])
 
             i += 1
 
-        # displays light resume of the operation
+        # Display a brief summary of the scan.
         self.WL_title.setText(f'{len(pages)} pages filled, {len(blocks)} blocks')
 
-        # expanding size for every block
+        # Expand the window height based on number of blocks.
         self.setFixedHeight(len(blocks) * 35 + 35)
 
-        # adding the widgets
+        # Render each block row into the layout.
         for block in blocks:
             self.addLine(*block)
 
@@ -1195,10 +1813,18 @@ class Navigator(QDialog):
 
 class Exporter(QDialog):
     """
-    This dialog allows the user to pick a PDF file for export, and some settings
-    it also provide a live log of what's happening
+    Dialog to export the current document to PDF.
+
+    Provides file selection, quality/zoom settings, range selection, and
+    a live log of the export process.
     """
     def __init__(self, parent: QMainWindow):
+        """
+        Build the export dialog and wire exporter signals.
+
+        Args:
+            parent: Main window owning the dialog.
+        """
         super(Exporter, self).__init__(parent)
         # getting an instance of the PDF Exporter
         self.PDF_exporter = PDF_Exporter()
@@ -1206,12 +1832,11 @@ class Exporter(QDialog):
 
         # the widget's settings, where we store book's datas, etc
         self.settings = {
-            'viewer': None,
             'previous_export': None
         }
 
         # UI stuffs
-        self.setFixedSize(550, 700)
+        self.setFixedSize(550, 620)
         self.L_main = QVBoxLayout()
         self.setContentsMargins(0, 0, 0, 0)
         self.setLayout(self.L_main)
@@ -1230,8 +1855,10 @@ class Exporter(QDialog):
 
         self.W_zoomFactor = QDoubleSpinBox(minimum=0.5, value=1.1, maximum=4.0)
 
-        self.WI_minRange = QSpinBox()
-        self.WI_maxRange = QSpinBox()
+        self.W_header = QLineEdit()
+        self.W_footer = QLineEdit()
+        self.WC_pageNumbers = QCheckBox("Show page numbers in footer")
+        self.WC_pageNumbers.setChecked(True)
 
         self.WC_openAtFinish = QCheckBox("Open file when export finishes")
         self.WC_openAtFinish.setChecked(True)
@@ -1239,8 +1866,10 @@ class Exporter(QDialog):
 
         def log_update(x):
             """
-            just inserting line and scrolling to the end of the log
-            :param x: log line
+            Append a log line and keep the view scrolled to the end.
+
+            Args:
+                x: Log message line.
             """
             self.W_log.insertPlainText(f"{x}\n")
             self.W_log.ensureCursorVisible()
@@ -1254,7 +1883,9 @@ class Exporter(QDialog):
 
         self.L_main.addLayout(LineLayout(self, "Path : ", self.WI_path, self.B_browse))
         self.L_main.addLayout(LineLayout(self, self.WC_quality, "Zoom factor : ", self.W_zoomFactor))
-        self.L_main.addLayout(LineLayout(self, "Start Page : ", self.WI_minRange, "End Page : ", self.WI_maxRange))
+        self.L_main.addLayout(LineLayout(self, "Header : ", self.W_header))
+        self.L_main.addLayout(LineLayout(self, "Footer : ", self.W_footer))
+        self.L_main.addLayout(LineLayout(self, self.WC_pageNumbers))
         self.L_main.addWidget(self.W_log)
         self.L_main.setStretchFactor(self.W_log, 1)
         self.L_main.addLayout(LineLayout(self, self.WC_openAtFinish))
@@ -1263,98 +1894,75 @@ class Exporter(QDialog):
         self.propagateFont()
 
     def propagateFont(self):
+        """Apply the application font to the dialog."""
         self.setFont(G.get_font())
 
     def export(self):
         """
-        Start the export process of the PDF
+        Start the export process for the configured range/settings.
         """
 
-        # if the palette was a dark one, we turn it black and white for printing
+        # If the palette is dark, temporarily switch to light for PDF output.
         if S.GLOBAL.theme == 'dark':
             palette = QApplication.palette()
-            palette.setColor(QPalette.ColorRole.Text, Qt.black)
+            palette.setColor(QPalette.ColorRole.Text, Qt.GlobalColor.black)
             QApplication.setPalette(palette)
             palette.setColor(QPalette.ColorRole.Text, QColor(169, 183, 198))
             self.setPalette(palette)
 
+        # Reset log view for the new export session.
         self.W_log.clear()
 
-        # forwarding some settings to the PDF Exporter
+        # Forward current UI settings to the exporter.
         self.PDF_exporter.settings.update({
             'path': self.WI_path.text(),
             'factor': self.W_zoomFactor.value(),
-            'hq': self.WC_quality.isChecked()
+            'hq': self.WC_quality.isChecked(),
+            'header': self.W_header.text(),
+            'footer': self.W_footer.text(),
+            'page_numbers': self.WC_pageNumbers.isChecked()
         })
 
-        # some additional params if we export multiple page
-        if S.LOCAL.hasPDF() and S.LOCAL.connected:
-            self.PDF_exporter.settings.update({
-                'viewer': self.settings['viewer'],
-                'range': (self.WI_minRange.value(), self.WI_maxRange.value() + 1)
-            })
-            self.PDF_exporter.run()
+        # Export the entire book as a single HTML document.
+        self.PDF_exporter.export_book(S.LOCAL.BOOK)
 
-        # otherwise we create a temporary QTextDocument for the export
-        else:
-            doc = QTextDocument()
-            doc.setHtml(self.settings['typer'].toHtml())
-            self.PDF_exporter.single_page_export(doc)
-
-        # when export's done, we revert to dark mode
+        # Restore palette after export.
         if S.GLOBAL.theme == 'dark':
             QApplication.setPalette(palette)
 
     def pick_file(self):
         """
-        Opens a dialog to select the PDF filepath
+        Open a dialog to select the PDF output path.
         """
+        # Use default path as the starting directory.
         dialog = QFileDialog(None, "Pick saved PDF's filepath", S.GLOBAL.default_path)
         dialog.setFileMode(dialog.FileMode.AnyFile)
         dialog.setDefaultSuffix("pdf")
         dialog.setNameFilter("PDF Files (*.pdf)")
         dialog.setAcceptMode(dialog.AcceptMode.AcceptSave)
 
-        if dialog.exec() == dialog.AcceptMode.Accepted:
+        # Commit the selected file path to UI and exporter settings.
+        if dialog.exec() == QDialog.DialogCode.Accepted:
             filename = dialog.selectedFiles()
             self.WI_path.setText(filename[0])
             self.PDF_exporter.path = filename[0]
 
     def post_treatment(self):
         """
-        Performs some post treatment to store the settings used
+        Perform post-export actions and remember the last export path.
         """
+        # Optionally open the exported file when done.
         if self.WC_openAtFinish.isChecked():
             win32api.ShellExecute(0, "open", self.WI_path.text(), '', None, 1)
 
-        # storing the previous export
+        # Remember the last export path for convenience.
         self.settings['previous_export'] = self.WI_path.text()
 
     def show(self):
         """
-        Update the min and max page spinners before displaying the dialog
+        Reset the log output before displaying the dialog.
         """
-        try:
-            # if we can get consistent values from the book
-            mini, maxi = S.LOCAL.BOOK.minPageNumber(), S.LOCAL.BOOK.maxPageNumber()
-            # and min and max are not the same
-            assert mini != maxi
-
-        except (ValueError, AssertionError) as e:
-            G.exception(e)
-            # otherwise we disable this feature
-            self.WI_minRange.setDisabled(True)
-            self.WI_maxRange.setDisabled(True)
-
-        else:
-            # setting the values
-            for item in (self.WI_minRange, self.WI_maxRange):
-                item.setMinimum(mini)
-                item.setMaximum(maxi)
-
-            self.WI_minRange.setValue(mini)
-            self.WI_maxRange.setValue(maxi)
-
+        # Clear log output each time the dialog opens.
         self.W_log.clear()
 
         super(Exporter, self).show()
@@ -1362,9 +1970,16 @@ class Exporter(QDialog):
 
 class Conjugate(QDialog):
     """
-    A dialog showing all the conjugation table of the given verb
+    Dialog showing the conjugation table for a given verb.
     """
     def __init__(self, parent, database: sqlite3.Connection):
+        """
+        Build the conjugation dialog and load reference tables.
+
+        Args:
+            parent: Owning widget.
+            database: SQLite connection containing conjugation tables.
+        """
         super(Conjugate, self).__init__(parent)
         self.temps = []
         self.modes = []
@@ -1410,8 +2025,10 @@ class Conjugate(QDialog):
 
     def setWord(self, word):
         """
-        add the word
-        :param word: the word to insert
+        Insert the selected conjugated form into the document.
+
+        Args:
+            word: HTML string representing the conjugated form.
         """
         self.textCursor.insertHtml(word)
 
@@ -1420,21 +2037,25 @@ class Conjugate(QDialog):
 
     def load(self, cursor, verb):
         """
-        loading the current verb conjugate table
-        :param cursor: update the document text cursor for before insertion
-        :param verb: the verb to display conjugation table
+        Load and render the conjugation table for a verb.
+
+        Args:
+            cursor: QTextCursor positioned where insertion will occur.
+            verb: Verb to display in the conjugation table.
         """
-        # update the text Cursor before
+        # Store the cursor so we can insert the chosen form later.
         self.textCursor = cursor
 
         html_text = ''  # where we'll insert the final html code
+        # Build an HTML table organized by mode and tense.
         h1 = -1         # the current mode level : Indicatif, Subjonctif, etc
         h2 = -1         # the current temps level : Présent, Passé...
         modes = {}
 
+        # Query all conjugation rows for the requested verb.
         req = self.cursor.execute(f'SELECT forme, head, mode, temps, id FROM conjugaison WHERE source="{verb}"')
 
-        # for every conjugation
+        # Group conjugations by mode and tense.
         for forme, head, mode, temps, i in req.fetchall():
             # if we changed the mode
             if mode != h1:
@@ -1452,24 +2073,24 @@ class Conjugate(QDialog):
             modes[h1][h2]['head_lines'][i] = head
             modes[h1][h2]['lines'][i] = forme
 
-        # then for every mode (Indicatif, Subjonctif, etc...)
+        # Render each mode table.
         for mode, conjugation_table in modes.items():
             # we add a main header for the temps
             html_text += f'<h2 style="padding:3px;margin:3px">{self.modes[mode]}</h2>'
 
-            # we get the maximum number of rows for the current conjugation_table to add the same number in every temps
+            # Compute max number of rows to align all tenses.
             m = 0
             for t in conjugation_table:
                 mx = max(conjugation_table[t]['lines'].keys())
                 if mx > m:
                     m = mx
 
-            # creating empty lines
+            # Prepare row buffers (header + conjugation rows).
             lines = {i: '' for i in range(m + 2)}
 
             sub_html = '<table>\n'
 
-            # for every temps we edit the line
+            # Append columns for each tense.
             for temps in conjugation_table:
 
                 # adding a header for the temps
@@ -1477,7 +2098,7 @@ class Conjugate(QDialog):
                 lines[0] += f'<h3 style="padding:10px 0 0 0;">{self.temps[temps]}</h3></td>'
                 lines[0] += "<td>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</td>"
 
-                # we try to append the line if the person exists in the conjugation table
+                # Append each conjugated form if present.
                 for line in range(m + 1):
                     try:
                         lines[line + 1] += f"<td>{self.heads[conjugation_table[temps]['head_lines'][line]]}"
@@ -1489,11 +2110,11 @@ class Conjugate(QDialog):
 
                     lines[line + 1] += "<td></td>"
 
-            # finalizing the table
+            # Finalize the HTML table for this mode.
             sub_html += "<tr>" + "</tr>\n<tr>".join([lines[a] for a in lines]) + "</tr>\n</table><br>"
             html_text += sub_html
 
-        # display the complete conjugation table
+        # Render the complete conjugation table.
         self.WL_subContent.setText(html_text)
 
 
@@ -1513,6 +2134,12 @@ class Jumper(QDialog):
     result_ref = pyqtSignal(object)
 
     def __init__(self, parent):
+        """
+        Build the jumper dialog and wire search preview signals.
+
+        Args:
+            parent: Main window owning the dialog.
+        """
         # UI
         super(Jumper, self).__init__(parent)
         self.setWindowTitle(G.SHORTCUT['book_jumper'].hint)
@@ -1532,29 +2159,31 @@ class Jumper(QDialog):
         self.propagateFont()
 
     def propagateFont(self):
+        """Apply the application font to the search field and result label."""
         self.WI_searchField.setFont(G.get_font(2))
         self.WL_result.setFont(G.get_font(2))
 
     def preview(self):
+        """Update the preview label based on the current query."""
         self.WL_result.setText(S.LOCAL.BOOKMAP.getTextResult(self.WI_searchField.text()))
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
         """
-        Overrides method to forward the result to signal if Enter is pressed
+        Emit the appropriate signal when Enter is pressed.
         """
         if e.key() == Qt.Key.Key_Return:
 
-            # finalizing the result before signal emission
+            # Finalize the input and resolve it to a book object.
             cmd = self.WI_searchField.text()
 
-            # getting status for Alt, Ctrl and Shift
+            # Determine which modifier is held to choose action.
             modifiers = QApplication.keyboardModifiers()
 
             # TODO: isnert adress
             # if modifiers == Qt.KeyboardModifier.AltModifier:
             #     self.result_reference.emit(*res[2].split(':'))
 
-            # we make it goes to the address surat:verse
+            # Ctrl: jump to page. Alt: emit reference. Default: insert object.
             if modifiers == Qt.KeyboardModifier.ControlModifier:
                 S.LOCAL.page = S.LOCAL.BOOKMAP.getPageResult(cmd).page - 1
             elif modifiers == Qt.KeyboardModifier.AltModifier:
@@ -1568,7 +2197,16 @@ class Jumper(QDialog):
 
 
 class DateTimePickerDialog(QDialog):
+    """
+    Modal dialog that lets the user pick a date/time.
+    """
     def __init__(self, parent=None):
+        """
+        Build the date/time picker dialog UI.
+
+        Args:
+            parent: Owning widget.
+        """
         super().__init__(parent=parent)
         self.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Minimum)
         self.setModal(True)
@@ -1587,13 +2225,22 @@ class DateTimePickerDialog(QDialog):
         L_main.addWidget(W_buttonBox)
         self.setLayout(L_main)
 
-    # get current date and time from the dialog
     def dateTime(self):
+        """Return the currently selected QDateTime."""
         return self.W_datetimePicker.dateTime()
 
-    # static method to create the dialog and return (date, time, accepted)
     @staticmethod
     def getDateTime(parent=None, t: int = 0):
+        """
+        Show a modal picker and return the chosen timestamp and result code.
+
+        Args:
+            parent: Parent widget for the dialog.
+            t: Optional epoch seconds to prefill the picker.
+
+        Returns:
+            Tuple of (epoch_seconds, dialog_result).
+        """
         dialog = DateTimePickerDialog(parent)
         if t:
             dialog.W_datetimePicker.setDateTime(QDateTime.fromSecsSinceEpoch(t))
@@ -1605,8 +2252,18 @@ class DateTimePickerDialog(QDialog):
 
 
 class LexiconView(QWidget):
+    """
+    Dictionary/lexicon viewer with search, history, and highlighting.
+    """
     class View(QTextEdit):
+        """QTextEdit with custom behavior for lexicon navigation."""
         def __init__(self, parent=None):
+            """
+            Initialize the text view and enable external links.
+
+            Args:
+                parent: Parent LexiconView.
+            """
             self._parent = parent
             super().__init__()
 
@@ -1615,35 +2272,54 @@ class LexiconView(QWidget):
                     child.setProperty('openExternalLinks', True)
 
         def mouseDoubleClickEvent(self, e: QMouseEvent) -> None:
+            """On double-click, search the selected word."""
             tc = self.cursorForPosition(e.pos())
             tc.select(QTextCursor.SelectionType.WordUnderCursor)
             self._parent.search(tc.selectedText())
 
     class History(list):
+        """Simple back/forward history stack for searches."""
         def __init__(self):
+            """Initialize an empty history with a cursor index."""
             super().__init__()
             self.cursor = 0
 
         def move(self, direction=1):
+            """Move the cursor in history, clamped to valid range."""
             temp_cursor = self.cursor + direction
             self.cursor = max(0, min(temp_cursor, len(self) - 1))
 
         def next(self):
+            """Advance to the next history entry."""
             self.move(1)
 
         def previous(self):
+            """Move back to the previous history entry."""
             self.move(-1)
 
         def add_squash(self, value: str):
+            """
+            Add a new entry, dropping any "forward" history.
+
+            Args:
+                value: The search term to append.
+            """
             for i in range(len(self)-1, self.cursor, -1):
                 self.pop(i)
             self.append(value)
             self.cursor = len(self) - 1
 
         def current(self):
+            """Return the current history entry."""
             return self[self.cursor]
 
     def __init__(self, parent):
+        """
+        Build the lexicon viewer UI and connect signals.
+
+        Args:
+            parent: Main window owning the dialog.
+        """
         super().__init__()
         self.setWindowTitle(G.SHORTCUT['lexicon'].hint)
         self.setWindowIcon(G.icon(G.SHORTCUT['lexicon'].icon_name))
@@ -1661,6 +2337,7 @@ class LexiconView(QWidget):
         self.C_by_root.setText('By Root')
 
         def update_string_list(state):
+            """Swap completer data based on root/word mode."""
             model = QStringListModel()
             if state:
                 model.setStringList(S.GLOBAL.LEXICON.roots)
@@ -1697,15 +2374,25 @@ class LexiconView(QWidget):
         self.setDocumentStyleSheet()
 
     def search(self, needle='', silent=False):
+        """
+        Search the lexicon for a word or root and render the result.
+
+        Args:
+            needle: Search term. Defaults to current input value.
+            silent: When True, do not push to history.
+        """
+        # Default to current search field when no explicit needle provided.
         needle = self.W_search.text() if needle == '' else needle
         if len(needle) and T.Arabic.is_arabic(needle):
             self.W_syntaxHighlighter.needle = needle
 
+            # Choose root-based or direct search strategy.
             if self.C_by_root.isChecked():
                 res, root = S.GLOBAL.LEXICON.find_by_root(needle)
             else:
                 res, root = S.GLOBAL.LEXICON.find(needle)
 
+            # If not found, prompt to do deep search.
             if not res:
                 r = QMessageBox.warning(
                     None,
@@ -1716,6 +2403,7 @@ class LexiconView(QWidget):
                     buttons=QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
                 )
                 if r == QMessageBox.StandardButton.Ok:
+                    # Deep search across the lexicon for approximate results.
                     res, root = S.GLOBAL.LEXICON.find_deep(needle)
                     if res and len(res):
                         self.W_view.setHtml(res)
@@ -1725,24 +2413,31 @@ class LexiconView(QWidget):
                         self.W_syntaxHighlighter.rehighlight()
             else:
                 if len(res):
+                    # Push to history unless this is a silent navigation.
                     if not silent:
                         self.history.add_squash(needle)
                     self.W_view.setHtml(res)
                     self.WL_root.setText(root)
 
+            # Bring the dialog to the front for visibility.
             self.raise_()
 
     def goToRoot(self):
+        """Jump the search to the current root value."""
         if self.W_search.hasFocus():
             return
+        # Preserve current root-search toggle state.
         state = self.C_by_root.isChecked()
         self.C_by_root.setChecked(True)
 
+        # Run a root-based search using the root label.
         self.search(self.WL_root.text())
 
+        # Restore the original toggle state.
         self.C_by_root.setChecked(state)
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
+        """Use mouse back/forward buttons to traverse search history."""
         if e.button() == Qt.MouseButton.XButton2:
             self.history.next()
             self.W_search.setText(self.history.current())
@@ -1754,11 +2449,14 @@ class LexiconView(QWidget):
         super().mousePressEvent(e)
 
     def highlight(self, needle=''):
+        """Highlight the provided sub-needle in the current view."""
         if len(needle):
             self.W_syntaxHighlighter.highlight_needle = needle
             self.W_syntaxHighlighter.rehighlight()
 
     def setDocumentStyleSheet(self):
+        """Apply the dynamic stylesheet to the lexicon document."""
+        # Use theme colors and configured fonts to style lexicon HTML.
         self.W_view.document().setDefaultStyleSheet(f'''
         body {{
             margin-left:5px;
@@ -1802,6 +2500,7 @@ class LexiconView(QWidget):
         ''')
 
     def show(self) -> None:
+        """Prepare completer data and focus before showing the dialog."""
         self.W_search.setFocus()
         model = QStringListModel()
         model.setStringList(S.GLOBAL.LEXICON.barewords)
@@ -1809,6 +2508,7 @@ class LexiconView(QWidget):
         super(LexiconView, self).show()
 
     def propagateFont(self):
+        """Apply the application font and refresh styles."""
         self.setFont(G.get_font())
         self.W_search.setFont(self.font())
 
@@ -1816,7 +2516,7 @@ class LexiconView(QWidget):
 
     class Highlighter(QSyntaxHighlighter):
         """
-        A simple Highlighter
+        Syntax highlighter for lexicon results.
         """
         # defining some formats
         highlight = QTextCharFormat()
@@ -1828,38 +2528,47 @@ class LexiconView(QWidget):
         subhighlight.setForeground(S.GLOBAL.themes[S.GLOBAL.theme].palette.brightText())
 
         def __init__(self, *args):
+            """Initialize the highlighter with empty regex patterns."""
             self.re_needle = re.compile('^$')
             self.re_sub = re.compile('^$')
             super().__init__(*args)
 
         @property
         def needle(self):
+            """Placeholder property getter for the highlight needle."""
             pass
 
         @needle.setter
         def needle(self, value):
+            """Set the main highlight regex pattern."""
             self.re_needle = re.compile(T.Arabic.wide_arabic_pattern(value))
 
         @property
         def highlight_needle(self):
+            """Placeholder getter for the sub-highlight needle."""
             pass
 
         @highlight_needle.setter
         def highlight_needle(self, value):
+            """Set the secondary highlight regex pattern."""
             self.re_sub = re.compile(T.Arabic.wide_arabic_pattern(value))
 
         def highlightBlock(self, text):
             """
-            Overridden QSyntaxHighlighter method to apply the highlight
+            Apply highlighting to the current text block.
             """
             if not T.SPELL.loaded:
                 return
 
             def tokenize(body_text: str) -> (int, str):
                 """
-                this tokenize the text with a rule
-                :param body_text: the whole text we want to tokenize
-                :return: yield the index of the word and the word itself
+                Tokenize a block into words and their start indices.
+
+                Args:
+                    body_text: The text to tokenize.
+
+                Yields:
+                    Tuples of (start_index, word).
                 """
                 index = 0
                 # TODO: this split regex should be an re.unescape(''.join(G.escape...) ???
@@ -1885,6 +2594,12 @@ TahsinMutex = QMutex()
 
 
 class TahsinProcess(QRunnable):
+    """
+    Background worker that refines a sentence using the configured LLM.
+
+    Emits granular progress and diff chunks so the UI can present
+    accept/reject controls per change.
+    """
     name = 'tahsinProcess'
 
     arabic = re.compile(r'(\s*[\u0600-\u06FF]+\s*)')
@@ -1892,6 +2607,14 @@ class TahsinProcess(QRunnable):
     premature = re.compile(r'`{2,}$')
 
     def __init__(self, text: str, temperature: float, previous=None):
+        """
+        Initialize the process with the text to refine.
+
+        Args:
+            text: Original sentence text.
+            temperature: LLM sampling temperature.
+            previous: Previous sentence for context, if enabled.
+        """
         self.text = text
         self.previous = previous
         self.temperature = temperature
@@ -1903,17 +2626,26 @@ class TahsinProcess(QRunnable):
         super().__init__()
 
     def finalize(self, result):
+        """
+        Compute diffs between original and result, emit UI chunks.
+
+        Args:
+            result: LLM-refined text.
+        """
+        # Compute a diff between original and LLM result.
         differ = SequenceMatcher()
         differ.set_seqs(self.text, result)
         self.ratio = differ.ratio()
         op_codes = differ.get_opcodes()
 
+        # Identify Arabic chunks to avoid "fixing" Arabic tokens.
         arabic_chunks = [range(c.start(), c.end() - 1) for c in self.arabic.finditer(self.text)]
 
         arabic = True
         arabic_word = ''
         arabic_word_chunk = None
 
+        # Emit diff chunks while preserving Arabic segments.
         for tpe, i_start, i_end, o_start, o_end in op_codes:
             for chunk in arabic_chunks:
                 if i_start in chunk or i_end in chunk:
@@ -1925,15 +2657,18 @@ class TahsinProcess(QRunnable):
             if arabic:
                 arabic_word += self.text[i_start:i_end]
             elif len(arabic_word):
+                # Flush buffered Arabic chunk as "equal".
                 self.signals.append.emit(arabic_word, 'equal', arabic_word_chunk.start, arabic_word_chunk.stop)
                 arabic_word = ''
 
             if not arabic:
+                # Non-Arabic tokens use the diff opcodes.
                 if tpe in ('equal', 'delete'):
                     self.signals.append.emit(self.text[i_start:i_end], tpe, i_start, i_end)
                 else:
                     self.signals.append.emit(result[o_start:o_end], tpe, i_start, i_end)
 
+        # Cache the result for identical future requests.
         while TahsinMutex.tryLock():
             TahsinMemory[self.text] = result
 
@@ -1943,6 +2678,12 @@ class TahsinProcess(QRunnable):
         self.done(self.name)
 
     def prompt(self):
+        """
+        Build the prompt sent to the LLM based on settings.
+
+        Returns:
+            Prompt string tailored to model configuration.
+        """
         if self.previous is not None and bool(S.GLOBAL.tahsin.LLM['use_previous']):
             prompt = f'''Correct punctuation, conjugation, grammar and casing issues in this french sentence : ```{self.text}```.
 Take in account the following previous sentence to correct the sentence : ```{self.previous.strip()}```. Never repeat this previous sentence in your answer.
@@ -1962,10 +2703,15 @@ Do NOT comment your answer
             return prompt
 
     def run(self):
+        """
+        Execute the LLM call, stream updates, and finalize diffs.
+        """
+        # Reuse cached output to avoid duplicate LLM calls.
         if self.text in TahsinMemory:
             self.finalize(TahsinMemory[self.text])
             return
 
+        # Stream a response so we can update progress as tokens arrive.
         result = ''
         response = ollama.chat(
             model=S.GLOBAL.tahsin.LLM['model'],  # Replace with your desired model
@@ -1984,18 +2730,22 @@ Do NOT comment your answer
         for chunk in response:
             result += chunk.message.content
 
+            # Progress is proportional to output length vs input length.
             progress = max(0, len(result))
             progress /= len(self.text)
             self.signals.progress.emit(int(progress * 100))
 
+            # Allow cooperative cancellation.
             if self.terminate:
                 self.done(self.name)
                 return
 
+        # Finalize and compute diff chunks once streaming ends.
         self.finalize(result)
 
 
 class WorkerSignals(QObject):
+    """Signals used by Tahsin background workers."""
     progress = pyqtSignal(int)
     append = pyqtSignal(str, str, int, int)
     finished = pyqtSignal()
@@ -2003,6 +2753,12 @@ class WorkerSignals(QObject):
 
 
 class TahsinBlock(QWidget):
+    """
+    UI block representing a single sentence in the Tahsin workflow.
+
+    Displays the original text, progress, and suggested changes with
+    per-chunk acceptance controls.
+    """
     font = G.get_font(1)
     fontmetrics = QFontMetrics(font)
     label_color = {
@@ -2021,6 +2777,16 @@ class TahsinBlock(QWidget):
     }
 
     def __init__(self, block_id: int, sentence: int, pos_in_block: int, block_text: str, previous: str = None):
+        """
+        Build the sentence widget and start initial processing.
+
+        Args:
+            block_id: Document block index.
+            sentence: Sentence index within the block.
+            pos_in_block: Character offset within the block.
+            block_text: Full block text.
+            previous: Previous sentence text for context.
+        """
         super().__init__()
         # self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
@@ -2099,6 +2865,7 @@ class TahsinBlock(QWidget):
 
     @property
     def contentWidth(self):
+        """Compute available width based on visible controls."""
         width = self.width() - 50
         if self.progressBar.isVisible():
             width -= 25
@@ -2110,6 +2877,15 @@ class TahsinBlock(QWidget):
 
     @staticmethod
     def cleanSentence(text):
+        """
+        Normalize a sentence by removing non-breaking spaces and audio markers.
+
+        Args:
+            text: Raw sentence text.
+
+        Returns:
+            Cleaned sentence text.
+        """
         chars = (('\xa0', ' '), (chr(T.TextOperator.audio_char), ''))
         for char, rep in chars:
             text = text.replace(char, rep)
@@ -2117,6 +2893,7 @@ class TahsinBlock(QWidget):
         return text
 
     def updateSourceLabel(self):
+        """Update the label width and color based on current state."""
         self.sourceLabel.setFixedWidth(self.contentWidth)
 
         if self.conform:
@@ -2127,6 +2904,7 @@ class TahsinBlock(QWidget):
             self.sourceLabel.setStyleSheet(f'''color: #AAA;''')
 
     def initialize(self):
+        """Clear UI state and re-create the base layout for text chunks."""
         for id_w in reversed(range(len(self.removeList['widgets']))):
             widget = self.removeList['widgets'][id_w]
             widget.hide()
@@ -2149,6 +2927,12 @@ class TahsinBlock(QWidget):
         self.last_line_width = 0
 
     def setText(self, text=None):
+        """
+        Set or reset the sentence text and start processing if needed.
+
+        Args:
+            text: Optional new sentence text. If None, reuse `source_text`.
+        """
         self.error = False
         self.done = False
 
@@ -2158,6 +2942,7 @@ class TahsinBlock(QWidget):
         else:
             self.source_text = text
 
+        # Preserve leading whitespace for position offsets.
         strip = self.strip_space.match(text)
         if strip:
             self.stripped = len(strip.group(0))
@@ -2171,11 +2956,13 @@ class TahsinBlock(QWidget):
         self.progressBar.setValue(0)
         self.progressBar.setVisible(True)
 
+        # If there is no Latin text, auto-conform without LLM processing.
         if not re.search(r'[A-Za-z]', text):
             self.forceConform()
             self.finished.emit(self.address)
 
         else:
+            # Spawn the LLM process for refinement.
             self.process = TahsinProcess(text, temperature=self.temperature, previous=self.previous)
             self.process.signals.progress.connect(self.progressBar.setValue)
             self.process.signals.append.connect(self.addTextBlock)
@@ -2184,10 +2971,12 @@ class TahsinBlock(QWidget):
             S.POOL.start(self.process)
 
     def killProcess(self):
+        """Signal any running worker to terminate."""
         if self.process is not None:
             self.process.terminate = True
 
     def retryProcess(self):
+        """Retry processing with a higher temperature and reset caches."""
         next_temperature = self.temperature + float(S.GLOBAL.tahsin.General['temperature_inc'])
 
         if self.text in TahsinMemory:
@@ -2199,6 +2988,7 @@ class TahsinBlock(QWidget):
         self.setText()
 
     def processingFinished(self):
+        """Handle worker completion and update UI controls."""
         self.progressBar.setVisible(False)
 
         if len(self.textChunks) > 0:
@@ -2219,6 +3009,7 @@ class TahsinBlock(QWidget):
         self.finished.emit(self.address)
 
     def processError(self):
+        """Handle worker errors and update UI state."""
         self.error = True
         self.done = False
 
@@ -2235,6 +3026,7 @@ class TahsinBlock(QWidget):
             self.retryProcess()
 
     def forceConform(self):
+        """Mark the sentence as conform (no changes needed)."""
         self.conform = True
         self.done = True
         self.error = False
@@ -2245,6 +3037,16 @@ class TahsinBlock(QWidget):
         self.validChanges.setVisible(False)
 
     def createButton(self, text: str, mode: str, width: int, start: int, end: int):
+        """
+        Create a button representing a diff chunk.
+
+        Args:
+            text: Chunk text.
+            mode: Diff mode ("equal", "insert", "delete", "replace").
+            width: Button width in pixels.
+            start: Start index within the sentence.
+            end: End index within the sentence.
+        """
         # print(f'createButton: {text}, {mode}, {start}, {end}')
         button = QPushButton(text)
         button.setFont(self.font)
@@ -2262,6 +3064,7 @@ class TahsinBlock(QWidget):
         return button
 
     def addLine(self):
+        """Create and register a new line layout for chunk buttons."""
         line = QHBoxLayout()
         line.setSpacing(0)
         line.setContentsMargins(0, 0, 0, 0)
@@ -2270,6 +3073,16 @@ class TahsinBlock(QWidget):
         return line
 
     def applyTextChange(self, original, text, mode, start, end):
+        """
+        Apply a diff chunk to the original text and return the updated text.
+
+        Args:
+            original: Original sentence text.
+            text: Replacement/insert text.
+            mode: Diff mode.
+            start: Start index.
+            end: End index.
+        """
         if mode in ('insert', 'replace'):
             newText = original[:start] + text + original[end:]
         elif mode == 'delete':
@@ -2280,6 +3093,7 @@ class TahsinBlock(QWidget):
         return newText, len(newText) - len(original)
 
     def changeAllPressed(self):
+        """Apply all pending changes in reverse order to preserve indices."""
         newText = self.text
         for text, mode, start, end in reversed(self.textChunks):
             newText, offset = self.applyTextChange(newText, text, mode, start, end)
@@ -2301,6 +3115,15 @@ class TahsinBlock(QWidget):
         self.finished.emit(self.address)
 
     def changePressed(self, start, end, text, mode):
+        """
+        Apply a single change and emit the corresponding update signal.
+
+        Args:
+            start: Start index of the change.
+            end: End index of the change.
+            text: Replacement/insert text.
+            mode: Diff mode.
+        """
         newText, offset = self.applyTextChange(self.text, text, mode, start, end)
 
         self.applyChange.emit(
@@ -2318,13 +3141,18 @@ class TahsinBlock(QWidget):
             self.forceConform()
 
     def addTextBlock(self, text, mode='', start: int = 0, end: int = -1):
+        """
+        Add a text chunk as a button, wrapping to new lines as needed.
+        """
         inc = 5
         width = self.fontmetrics.horizontalAdvance(text) + inc
 
+        # If the chunk doesn't fit on the current line, split by words.
         if (self.last_line_width + width) > self.contentWidth:
             words = text.split()
             idx = len(words)
 
+            # Reduce the word count until it fits.
             while (self.last_line_width + width) > self.contentWidth:
                 if idx == 0:
                     break
@@ -2336,6 +3164,7 @@ class TahsinBlock(QWidget):
             self.last_line_width += width
             self.line.addWidget(button)
 
+            # If the remainder still doesn't fit, wrap to a new line.
             if (self.last_line_width + self.fontmetrics.horizontalAdvance(' '.join(words[idx:])) + inc) > self.contentWidth:
                 self.line = self.addLine()
                 self.line_count += 1
@@ -2346,11 +3175,13 @@ class TahsinBlock(QWidget):
                 pass
 
         else:
+            # The chunk fits on the current line; add it directly.
             button = self.createButton(text, mode, width, start, end)
             self.last_line_width += width
             self.line.addWidget(button)
 
     def fullRedraw(self):
+        """Rebuild the button layout from the stored chunk list."""
         self.redrawing = True
         self.initialize()
 
@@ -2360,15 +3191,28 @@ class TahsinBlock(QWidget):
         self.redrawing = False
 
     def setSelected(self, state: bool):
+        """Visually mark the block as selected or not."""
         self.referenceLabel.setStyleSheet(self.label_color[state])
 
 
 class TahsinDialog(QDialog):
-    widgets: [TahsinBlock]
+    """
+    Dialog that manages the Tahsin refinement workflow over a document.
+
+    Splits the document into sentences, spawns `TahsinBlock` widgets for
+    each sentence, and tracks progress and visibility.
+    """
+    widgets: List[TahsinBlock]
     sentence_splitter = re.compile(r'(?<! [p|pp])([.!?…]+)(?!")')
     blockUpdated = pyqtSignal(int, int, int, str, str)
 
     def __init__(self, parent=None):
+        """
+        Build the Tahsin dialog UI and initialize containers.
+
+        Args:
+            parent: Owning widget.
+        """
         super().__init__(parent)
         self.isOnline = self.is_tahsin_server_reachable()
 
@@ -2431,32 +3275,39 @@ class TahsinDialog(QDialog):
         self.setLayout(layout)
 
     def propagateFont(self):
+        """Apply the application font to the dialog and child blocks."""
         self.setFont(G.get_font(1))
         TahsinBlock.font = self.font()
         TahsinBlock.fontmetrics = QFontMetrics(self.font())
 
     @staticmethod
     def is_tahsin_server_reachable():
+        """Return True if the Tahsin server is reachable."""
         return G.is_host_reachable(S.GLOBAL.tahsin.General['host'], S.GLOBAL.tahsin.General['port'])
 
     @staticmethod
     def isSameBlock(block_id: int, address: int) -> bool:
+        """Check whether an address belongs to a given block id."""
         return -100 < (block_id * 100 - address) <= 0
 
     def deleteWidget(self, address: int):
+        """Remove a block widget safely and stop its worker."""
         widget = self.widgets.pop(address)
         widget.killProcess()
         widget.hide()
         widget.deleteLater()
 
     def cursorChanged(self, block: int):
+        """Update selection state based on the current text block."""
         for widget in self.widgets.values():
             widget.setSelected(widget.block_id == block)
 
-    def getByBlock(self, block_id: int) -> [TahsinBlock]:
+    def getByBlock(self, block_id: int) -> List[TahsinBlock]:
+        """Return widget addresses that belong to a given block."""
         return [b for b in filter(partial(self.isSameBlock, block_id), self.widgets.keys())]
 
     def refresh(self):
+        """Re-scan the document and refresh the list of sentence widgets."""
         self.isOnline = self.is_tahsin_server_reachable()
         if not self.isOnline:
             self.offlineLabel.setVisible(True)
@@ -2467,12 +3318,14 @@ class TahsinDialog(QDialog):
         self.refreshing = True
         new_map = set()
 
+        # Identify blocks that are new or changed.
         for b_id in range(self.doc.blockCount()):
             new_map.add(b_id)
             block = self.doc.findBlockByNumber(b_id)
             existing_blocks = self.getByBlock(b_id)
 
             if len(existing_blocks):
+                # If the block text changed, remove all its widgets.
                 if self.widgets[existing_blocks[0]].full_text != block.text():
                     for w in existing_blocks:
                         self.deleteWidget(w)
@@ -2480,16 +3333,25 @@ class TahsinDialog(QDialog):
             else:
                 new_map.add(b_id)
 
+        # Remove widgets for blocks that no longer exist.
         for address in [k for k in reversed(self.widgets.keys())]:
             if not self.widgets[address].block_id in new_map:
                 self.deleteWidget(address)
 
+        # Build or rebuild widgets for each remaining block.
         for b_id in sorted(new_map):
             self.updateBlock(b_id)
 
         self.refreshing = False
 
     def updateBlock(self, block_id: int):
+        """
+        (Re)create widgets for all sentences in a given document block.
+
+        Args:
+            block_id: QTextDocument block number.
+        """
+        # Resolve the QTextBlock and split into sentences.
         block = self.doc.findBlockByNumber(block_id)
         block_text = block.text()
         sentences = self.sentence_splitter.split(block_text)
@@ -2497,6 +3359,7 @@ class TahsinDialog(QDialog):
 
         previous_sentence = None
 
+        # Iterate sentence text + punctuation pairs.
         for s_id in range(0, len(sentences), 2):
             sentence = TahsinBlock.cleanSentence(sentences[s_id])
             address = block_id * 100 + s_id // 2
@@ -2508,6 +3371,7 @@ class TahsinDialog(QDialog):
 
             full_sentence = f'{sentence}{punctuation}'
 
+            # Replace widget only if the source sentence changed.
             if address in self.widgets:
                 if self.widgets[address].source_text != full_sentence:
                     self.deleteWidget(address)
@@ -2515,10 +3379,12 @@ class TahsinDialog(QDialog):
                     pos += len(full_sentence)
                     continue
 
+            # Skip empty sentences.
             if len(sentence) == 0:
                 pos += len(full_sentence)
                 continue
 
+            # Create and insert a new TahsinBlock widget.
             self.widgets[address] = blockWidget = TahsinBlock(
                 block_id=block_id,
                 sentence=s_id // 2,
@@ -2533,6 +3399,7 @@ class TahsinDialog(QDialog):
             blockWidget.setFixedWidth(self.width() - 5)
             blockWidget.setText(full_sentence)
 
+            # Insert in address order to preserve document flow.
             insertionPoint = len([w for w in filter(lambda x: x < address, self.widgets.keys())])
             self.mainLayout.insertWidget(insertionPoint, blockWidget)
 
@@ -2540,26 +3407,43 @@ class TahsinDialog(QDialog):
             previous_sentence = full_sentence
 
     def blockModified(self, block_id, start, end, text, mode, address, offset):
+        """
+        Propagate modifications from a block widget to following positions.
+
+        Args:
+            block_id: Block index where the change occurred.
+            start: Start index in block.
+            end: End index in block.
+            text: Replacement/insert text.
+            mode: Diff mode.
+            address: Widget address.
+            offset: Length delta caused by the change.
+        """
+        # Shift subsequent sentence positions by the delta.
         for i, adr in enumerate(filter(lambda x: x > address, self.getByBlock(block_id))):
             self.widgets[adr].pos_in_block += offset
 
+            # Update the "previous sentence" context for the next widget only.
             if i == 0:
                 self.widgets[adr].previous = text
 
         self.blockUpdated.emit(block_id, start, end, text, mode)
 
     def blockFinished(self, address: int):
+        """Handle completion of a sentence block and update progress."""
         self.updateProgress()
 
         widget = self.widgets[address]
         state = True
 
+        # Hide conform sentences if the toggle is disabled.
         if not self.showConform.isChecked():
             state = not widget.conform
 
         widget.setVisible(state)
 
     def showConformChanged(self):
+        """Toggle visibility of conform (no-change) sentences."""
         for widget in self.widgets.values():
             state = True
             if not self.showConform.isChecked():
@@ -2567,11 +3451,14 @@ class TahsinDialog(QDialog):
             widget.setVisible(state)
 
     def updateProgress(self):
+        """Update the progress bar with completed/error counts."""
+        # Completed and errored counts are shown as p/e/total.
         p = sum([int(w.done) for w in self.widgets.values()])
         e = sum([int(w.error) for w in self.widgets.values()])
 
         total = len(self.widgets.values())
 
+        # Compute completion ratio across processed sentences.
         t = p + e
         t /= total
         t *= 100
@@ -2580,12 +3467,14 @@ class TahsinDialog(QDialog):
         self.progressBar.setFormat(f'{p}/{e}/{total}')
 
     def propagateResize(self):
+        """Resize child widgets and trigger reflow on width changes."""
         widget: TahsinBlock
         for widget in self.widgets.values():
             widget.setFixedWidth(self.width() - 5)
             widget.fullRedraw()
 
     def resizeEvent(self, a0: QResizeEvent) -> None:
+        """Handle width changes by reflowing sentence widgets."""
         if self.width() != self.oldSize.width():
             self.propagateResize()
 
@@ -2601,6 +3490,7 @@ class TahsinDialog(QDialog):
     #     super().changeEvent(event)
 
     def closeEvent(self, a0):
+        """Terminate any running workers before closing."""
         for widget in self.widgets.values():
             widget.killProcess()
         super().closeEvent(a0)

@@ -1,6 +1,13 @@
 # بسم الله الرحمان الرحيم
 """
-All the QThread elements we use for asynchronous works
+Audio-related background workers.
+
+This module groups the QThread/QRunnable helpers used by the app to:
+- record audio in the background,
+- convert WAV recordings to OGG/Opus,
+- build an audio time map from files on disk,
+- map rich-text blocks to audio timestamps,
+- and open an external player at a computed seek time.
 """
 import re
 import os
@@ -20,7 +27,12 @@ from tools import G, S, T
 
 class AudioWorker(QThread):
     """
-    QThread for asynchronous audio recording
+    QThread for asynchronous audio recording.
+
+    Emits:
+    - finished: when recording is done and the file is saved.
+    - progress: elapsed seconds (approximate).
+    - audio_pike: normalized volume (0-100) for UI meters.
     """
     finished = pyqtSignal()
     progress = pyqtSignal(int)
@@ -30,7 +42,11 @@ class AudioWorker(QThread):
 
     def run(self):
         """
-        Main process of the thread will be run in multithreading
+        Record audio until `stop()` is called, then persist the WAV file.
+
+        The recording uses PyAudio with the user-selected input device.
+        Volume is normalized against a sliding window to provide a stable
+        UI meter signal via `audio_pike`.
         """
         chunk = 1024
         sample_format = pyaudio.paInt16
@@ -38,10 +54,10 @@ class AudioWorker(QThread):
         index = G.audio_input_devices[S.GLOBAL.audio_input_device]['id']
         sample_rate = S.GLOBAL.audio_sample_rate
 
-        # we store the file in the Music folder of the user
+        # We store the file in the configured audio record path.
         filename = os.path.join(S.GLOBAL.audio_record_path, f'{self.filename}.wav')
 
-        # specifying the record's settings
+        # Specify the recording settings and open the input stream.
         pa = pyaudio.PyAudio()
         stream = pa.open(format=sample_format,
                          channels=channels,
@@ -50,7 +66,7 @@ class AudioWorker(QThread):
                          frames_per_buffer=chunk,
                          input_device_index=index)
 
-        # starts record until user ask to stop
+        # Start recording until the user asks to stop.
         self.running = True
 
         i, frames = 0, []
@@ -59,6 +75,7 @@ class AudioWorker(QThread):
         while self.running:
             data = stream.read(chunk)
 
+            # Roughly normalize volume to a 0-100 scale using recent values.
             volume = max(0, sum(list(data)) - zero)
             if not i:
                 zero = volume
@@ -82,16 +99,16 @@ class AudioWorker(QThread):
             self.audio_pike.emit(int(volume))
             self.progress.emit(int(float(i) * chunk // sample_rate))
 
-            # storing data
+            # Store raw frame data to write to disk at the end.
             frames.append(data)
             i += 1
 
-        # now we stop the recording and save file
+        # Stop the recording and save the file.
         stream.stop_stream()
         stream.close()
         pa.terminate()
 
-        # saving file
+        # Persist the WAV file with the original settings.
         sf = wave.open(filename, 'wb')
         sf.setnchannels(channels)
         sf.setsampwidth(pa.get_sample_size(sample_format))
@@ -99,21 +116,28 @@ class AudioWorker(QThread):
         sf.writeframes(b''.join(frames))
         sf.close()
 
-        # now we signal that the recording's done
+        # Signal that the recording is done.
         self.finished.emit()
 
     def stop(self):
+        """Stop the recording loop."""
         self.running = False
 
 
 class AudioConverter(QRunnable):
+    """Convert a recorded WAV file to OGG/Opus and kick off probing."""
     name = 'AudioConverter'
 
     def __init__(self, filepath):
+        """
+        Args:
+            filepath: Base name of the WAV file (without extension).
+        """
         super().__init__()
         self.filepath = os.path.join(S.GLOBAL.audio_record_path, f'{filepath}.wav')
 
     def run(self):
+        """Convert to OGG/Opus, remove the WAV, then probe metadata."""
         new_path = self.filepath.replace('.wav', '.ogg')
 
         data, samplerate = soundfile.read(self.filepath)
@@ -126,39 +150,56 @@ class AudioConverter(QRunnable):
 
 
 class AudioMap(QRunnable):
+    """
+    Build and query a time map of audio recordings in a folder.
+
+    The map keys by "max" (end timestamp) and stores time ranges and metadata
+    used to align text blocks with audio segments.
+    """
     name = 'AudioMap'
 
     class FileProbe(QRunnable):
+        """Probe a single audio file to extract duration and timestamps."""
         name = 'FileProbe'
 
         def __init__(self, file, callback_fn):
+            """
+            Args:
+                file: Full path to the OGG file to probe.
+                callback_fn: Function to receive the extracted metadata dict.
+            """
             self.filepath = file
             self.callback_fn = callback_fn
             super().__init__()
 
         def run(self):
+            """Extract duration and timestamps, then call back with metadata."""
             path, file = os.path.split(self.filepath)
             file = os.path.splitext(file)[0]
             id3 = ID3.from_file(self.filepath)
 
             try:
+                # Duration is stored in a text frame (TPE1) as seconds.
                 duration = int(id3.find_frame_by_name('TPE1').text)
 
             except ValueError:
                 G.warning(f'duration not found for "{file}", searching')
 
                 try:
+                    # Fallback to reading the file and computing duration.
                     data, samplerate = soundfile.read(self.filepath)
                     duration = len(data) / float(samplerate)
 
                 except (soundfile.SoundFileError, soundfile.SoundFileRuntimeError, soundfile.LibsndfileError):
                     duration = 0
 
+                # Persist duration for future probes.
                 id3.add_frame(ID3TextFrame.from_scratch('TPE1', str(int(duration))))
 
             finally:
                 id3.to_file()
 
+            # Filenames are expected to start with a unix timestamp.
             real_time = int(file.split('_')[0])
             time_str = strftime('%Y-%m-%d %H:%M:%S', localtime(real_time))
 
@@ -173,11 +214,16 @@ class AudioMap(QRunnable):
             self.done(self.name)
 
     def __init__(self, folder):
+        """
+        Args:
+            folder: Root directory containing OGG recordings.
+        """
         self.folder = folder
         self.map = {}
         super().__init__()
 
     def run(self):
+        """Scan the folder for OGG files and start probes for each."""
         joblist = set()
         for dirpath, dirnames, filenames in os.walk(self.folder):
             for file in filter(lambda x: x.endswith('.ogg'), filenames):
@@ -185,15 +231,23 @@ class AudioMap(QRunnable):
 
         S.POOL.count += len(joblist)
 
+        # Probe each file asynchronously; weight 0 to avoid UI bias.
         for path in joblist:
             S.POOL.start(self.FileProbe(path, self.digest), weight=0)
 
         self.done(self.name)
 
     def digest(self, obj):
+        """Store a probe result by its end timestamp."""
         self.map[obj['max']] = obj
 
     def find(self, realtime) -> int:
+        """
+        Find the map key whose time range includes `realtime`.
+
+        Returns:
+            The map key (end timestamp) if found; otherwise -1.
+        """
         for t in sorted(self.map.keys()):
             if t > realtime:
                 break
@@ -206,7 +260,13 @@ class AudioMap(QRunnable):
         return -1
 
     def play(self, index, realtime):
-        # manual ajustment 5 sec before
+        """
+        Open the external player at the computed seek time.
+
+        Note: This currently targets PotPlayer directly. A settings-driven
+        player choice would be preferable.
+        """
+        # Manual adjustment: seek 5 seconds earlier.
         time = realtime - self.map[index]['min'] - 5
 
         # TODO define software from settings
@@ -214,15 +274,22 @@ class AudioMap(QRunnable):
 
 
 class graphBlockMap(QRunnable):
+    """Map QTextDocument block positions to y/height values for UI layouts."""
     name = 'graphBlockMap'
 
     def __init__(self, document: QTextDocument, callback_fn):
+        """
+        Args:
+            document: QTextDocument to read block geometry from.
+            callback_fn: Function to receive the map dict.
+        """
         self.callback_fn = callback_fn
         self.doc = document.clone()
 
         super().__init__()
 
     def run(self):
+        """Compute per-block layout positions and report them."""
         self.doc.size()
         map = {}
 
@@ -235,15 +302,22 @@ class graphBlockMap(QRunnable):
 
 
 class solveAudioMapping(QRunnable):
+    """Associate text blocks with the nearest audio segment."""
     name = 'solveAudioMapping'
 
     def __init__(self, html: str, callback_fn):
+        """
+        Args:
+            html: Full HTML content to parse.
+            callback_fn: Function to receive the block->audio map.
+        """
         self.callback_fn = callback_fn
         self.html = re.split('<body.*?>', html)[-1].split('\n')
 
         super().__init__()
 
     def run(self):
+        """Resolve block indices to audio timestamps using paragraph markers."""
         blocks = {}
 
         for i, html_block in enumerate(self.html):

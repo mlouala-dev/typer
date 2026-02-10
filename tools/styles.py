@@ -1,6 +1,9 @@
 # بسم الله الرحمان الرحيم
 """
-The styles applied in the app
+Text style definitions and application helpers for the Typer editor.
+
+This module centralizes paragraph and character formatting presets used by the
+application, as well as the keyboard shortcuts that map to those presets.
 """
 from PyQt6.QtGui import QTextBlockFormat, QTextCharFormat, QFont, QTextCursor, QTextBlock, QBrush, QColor
 from PyQt6.QtCore import Qt
@@ -10,41 +13,67 @@ from tools import G, T
 
 class TyperStyle:
     """
-    The source style
+    Base style implementation for Typer editor blocks.
+
+    Subclasses override :meth:`apply` to customize paragraph and character
+    formatting. Instances are typically accessed through :class:`Styles`.
     """
-    # uniqid
+    # Unique identifier stored in QTextBlock.userState().
     id = 0
+    # Optional list of valid child style names for structural constraints.
     children = []
 
     def applyStyle(self, *args):
         """
-        Will be called from the app itself and QLineEdit to apply styles no matters how we call it
-        :param args: can be : (blockFormat, charFormat) or (textCursor) or (textBlock)
+        Apply a style given flexible input types.
+
+        This is a convenience wrapper used by the app and input widgets. It
+        accepts either:
+        - A ``QTextCursor`` instance
+        - A ``QTextBlock`` instance
+        - ``(QTextBlockFormat, QTextCharFormat)``
+
+        Parameters
+        ----------
+        *args:
+            One of the supported input forms described above.
         """
-        # we'll forward to the subclass "apply" function
+        # Forward to the subclass apply() based on argument type.
         if len(args) == 1:
             tc = args[0]
             if isinstance(tc, QTextCursor):
+                # Cursor: apply based on cursor's current block and char format.
                 self.apply(tc.blockFormat(), tc.blockCharFormat())
 
             elif isinstance(tc, QTextBlock):
+                # Block: apply based on block and its stored char format.
                 self.apply(tc.blockFormat(), tc.charFormat())
 
-        # if there is two args, we guess the user provided (QBlockFormat, QCharFormat)
+        # Two args implies (QTextBlockFormat, QTextCharFormat).
         elif len(args) == 2:
             self.apply(*args)
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
         """
-        Subclassed to apply a custom style to the selection, cursor etc...
-        :param block: the text block format
-        :param textchar: the text character format
+        Apply the base (default) style to the provided formats.
+
+        Subclasses should override this method to customize paragraph or
+        character formatting.
+
+        Parameters
+        ----------
+        block:
+            The paragraph/block format to mutate.
+        textchar:
+            The character format to mutate.
         """
         block: QTextBlockFormat
         textchar: QTextCharFormat
 
+        # Reset block to the application's baseline paragraph format.
         T.QOperator.ApplyDefault.BlockFormat(block)
 
+        # Normalize character formatting to the application's default font.
         f = textchar.font()
         f.setPointSizeF(G.get_font().pointSizeF())
         f.setItalic(False)
@@ -57,27 +86,41 @@ class TyperStyle:
 
     def matching_props(self, block: QTextBlock) -> bool:
         """
-        Checks if the block's match the current one
-        :param block: a QTextBlock to compare
-        :return:
+        Check whether a text block matches this style.
+
+        Parameters
+        ----------
+        block:
+            The block to compare against this style.
+
+        Returns
+        -------
+        bool
+            ``True`` if the block's ``userState`` matches this style's id.
         """
         return self.id == block.userState()
 
     def __eq__(self, other):
         """
-        the (==) implementation
+        Equality comparison based on :meth:`matching_props`.
+
+        Parameters
+        ----------
+        other:
+            Expected to be a ``QTextBlock`` for comparison.
         """
         return self.matching_props(other)
 
 
 class Header(TyperStyle):
     """
-    The Alt+1 style
+    Heading style mapped to the Alt+1 shortcut.
     """
     id = 1
     children = ['Title', 'SubTitle']
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Centered, bold, large header.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         f = textchar.font()
@@ -90,12 +133,13 @@ class Header(TyperStyle):
 
 class Title(TyperStyle):
     """
-    The Alt+2 style
+    Title style mapped to the Alt+2 shortcut.
     """
     id = 2
     children = ['Subtitle']
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Left-aligned, bold + italic title.
         block.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         f = textchar.font()
@@ -109,11 +153,12 @@ class Title(TyperStyle):
 
 class Subtitle(TyperStyle):
     """
-    The Alt+3 style
+    Subtitle style mapped to the Alt+3 shortcut.
     """
     id = 3
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Left-aligned, bold subtitle.
         block.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         f = textchar.font()
@@ -126,11 +171,14 @@ class Subtitle(TyperStyle):
 
 class SuratAR(TyperStyle):
     """
-    The Surat paragraph
+    Arabic "Surat" paragraph style.
+
+    Centered, decorative paragraph with bold, large, blue text.
     """
     id = 98
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Centered Arabic surat header with decorative spacing.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         block.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         block.setLeftMargin(30)
@@ -138,6 +186,7 @@ class SuratAR(TyperStyle):
         block.setIndent(0)
         block.setTextIndent(0)
 
+        # Fixed line height to create spacious separation.
         block.setLineHeight(80.0, 1)
 
         f = textchar.font()
@@ -150,16 +199,27 @@ class SuratAR(TyperStyle):
 
 
 class KitabAR(SuratAR):
+    """
+    Arabic "Kitab" header style.
+
+    Inherits the Surat styling and narrows allowed children.
+    """
     id = 981
     children = ['BabAR', 'HadithAR']
     pass
 
 
 class BabAR(SuratAR):
+    """
+    Arabic "Bab" header style.
+
+    Inherits the Surat styling and adapts size and direction for section titles.
+    """
     id = 982
     children = ['HadithAR']
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Variant of SuratAR with RTL alignment and smaller size.
         super(BabAR, self).apply(block, textchar)
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         block.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -175,9 +235,15 @@ class BabAR(SuratAR):
 
 
 class HadithAR(TyperStyle):
+    """
+    Arabic Hadith body style.
+
+    Right-to-left paragraph with standard foreground and medium size.
+    """
     id = 983
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Body text: RTL with default foreground color.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         block.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
@@ -193,11 +259,14 @@ class HadithAR(TyperStyle):
 
 class SuratFR(TyperStyle):
     """
-    The Surat FR paragraph
+    French "Surat" paragraph style.
+
+    Centered, bold, blue text with left-to-right layout.
     """
     id = 97
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Centered French surat header with blue emphasis.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         block.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         block.setLeftMargin(30)
@@ -218,11 +287,12 @@ class SuratFR(TyperStyle):
 
 class SuratOrnament(TyperStyle):
     """
-    The Surat decoration paragraph
+    Decorative separator style used around Surat blocks.
     """
     id = 96
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Decorative separator: centered with extra spacing.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         block.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         block.setLeftMargin(30)
@@ -235,11 +305,14 @@ class SuratOrnament(TyperStyle):
 
 class Ayat(TyperStyle):
     """
-    The Ayat paragraph
+    Arabic Ayat paragraph style.
+
+    Centered, right-to-left, bold text with blue coloring.
     """
     id = 99
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Centered RTL ayat with blue emphasis.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         block.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         block.setLineHeight(87.0, 1)
@@ -254,6 +327,12 @@ class Ayat(TyperStyle):
 
 
 class Styles:
+    """
+    Singleton-like container for style instances.
+
+    Use these attributes as shared instances across the app.
+    """
+    # Shared instances used throughout the app.
     Default = TyperStyle()
     Header = Header()
     Title = Title()
@@ -269,9 +348,11 @@ class Styles:
 
 # the keyboard's shortcut connections
 Styles_Shortcut = {
+    # Keyboard layouts map Alt+1/2/3 and related symbols to headers.
     Qt.Key.Key_twosuperior: Styles.Default,
     Qt.Key.Key_Ampersand: Styles.Header,
     Qt.Key.Key_Eacute: Styles.Title,
     Qt.Key.Key_QuoteDbl: Styles.Subtitle,
+    # 39 is the apostrophe key on some layouts; mapped to Ayat.
     39: Styles.Ayat
 }

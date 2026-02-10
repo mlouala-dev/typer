@@ -1,8 +1,10 @@
 # بسم الله الرحمان الرحيم
 """
-This lib converts a latin translitteration to arabic
-TODO: multiple translitteration settings, even user defined ?
-TODO: trim space after "wa"
+Latin-to-Arabic transliteration utilities.
+
+This module converts a simplified Latin transliteration scheme into Arabic
+script, including optional harakat (vowel marks) handling and a small word
+dictionary for alif maqsuur endings.
 """
 from tools.G import appdata_path
 from tools.T import Arabic
@@ -10,9 +12,26 @@ from tools.T import Arabic
 
 class Letter:
     """
-    A simple class to handle the arabic letters, by letter with harakat
+    Representation of a transliterated letter with its harakat.
+
+    Instances are chained through the ``parent`` list, allowing ``previous`` and
+    ``next`` navigation during transliteration.
     """
     def __init__(self, parent: list, index=-1, letter='', accent=''):
+        """
+        Create a letter entry associated with a parent sequence.
+
+        Parameters
+        ----------
+        parent:
+            The list holding this letter (used for navigation).
+        index:
+            Optional explicit index. When ``-1``, the index is inferred.
+        letter:
+            The transliteration symbol for the base letter.
+        accent:
+            The harakat/vowel marker associated with the letter.
+        """
         self.parent = parent
         self.letter = letter
         self.accent = accent
@@ -23,28 +42,37 @@ class Letter:
     @property
     def previous(self):
         """
-        returns the previous letter
-        :rtype Letter
+        Return the previous letter in the parent list.
+
+        Returns
+        -------
+        Letter
         """
         return self.parent[max(0, self.id - 1)]
 
     @property
     def next(self):
         """
-        returns the next letter
-        :rtype Letter
+        Return the next letter in the parent list.
+
+        Returns
+        -------
+        Letter
         """
         return self.parent[min(self.id + 1, len(self.parent) - 1)]
 
     def __eq__(self, other):
         """
-        :type other: Letter | tuple
+        Compare to another Letter or a ``(letter, accent)`` tuple.
         """
         if isinstance(other, Letter):
             return self.letter == other.letter and self.accent == other.accent
         return self.letter == other[0] and self.accent == other[1]
 
     def __repr__(self):
+        """
+        Debug-friendly string representation.
+        """
         return f'{self.letter}[{self.accent}]'
 
 
@@ -100,10 +128,19 @@ finally:
 
 def explode_arabic(text: str) -> [Letter]:
     """
-    Will convert a text variable to a list of tuples (letter, tashkil) :
-    for instance "qaal" will become ('q', 'aa'), ('l', '')
-    :param text: the translitterated string
-    :return: a list of Letter
+    Tokenize a transliteration string into ``Letter`` objects.
+
+    For example, ``"qaal"`` becomes letters ``('q','aa')`` and ``('l','')``.
+
+    Parameters
+    ----------
+    text:
+        The transliterated Latin string.
+
+    Returns
+    -------
+    list[Letter]
+        Ordered letters with associated harakat.
     """
     letters = list()
 
@@ -160,10 +197,20 @@ def explode_arabic(text: str) -> [Letter]:
 
 def get_arabic_numbers(val: str, arabic=False) -> str:
     """
-    this function converts every digit into its 'arabic' - actually hindi digits
-    :param val: the numeric value to convert
-    :param arabic: if we want to force RTL on the returned text because 'val' is wrote in arabic
-    :return: a string with arabic digits
+    Convert ASCII digits into Arabic-Indic (Hindi) digits.
+
+    Parameters
+    ----------
+    val:
+        The numeric value (or string) to convert.
+    arabic:
+        If ``True``, inject a direction-control marker when non-digit
+        characters appear.
+
+    Returns
+    -------
+    str
+        The converted string with Arabic-Indic digits where possible.
     """
     val = str(val)
 
@@ -185,8 +232,15 @@ def get_arabic_numbers(val: str, arabic=False) -> str:
 
 def append_to_dict(word: str):
     """
-    we update the current dict of ى with a new one
-    :param word: the new word to add
+    Append a word ending with alif maqsuur to the local dictionary.
+
+    The dictionary is used to resolve words that should end with the
+    alif maqsuur form instead of a regular alif during transliteration.
+
+    Parameters
+    ----------
+    word:
+        The Arabic word to store.
     """
     # also altering the ar_dict used by the next function to get live update
     global ar_dict
@@ -211,12 +265,19 @@ def append_to_dict(word: str):
 
 def translitterate(text: str, no_harakat=False) -> str:
     """
-    This main function converts a latin transliterration string to arabic
-    TODO: load different transliterration rules
+    Convert a transliterated Latin string to Arabic script.
 
-    :param text: the text to convert
-    :param no_harakat: do not return the arabic's text with arabic TODO: embed in settings
-    :return: the converted arabic string
+    Parameters
+    ----------
+    text:
+        The Latin transliteration to convert.
+    no_harakat:
+        If ``True``, strip harakat from the result.
+
+    Returns
+    -------
+    str
+        The converted Arabic string.
     """
     # if the text is arabic, returning as it, just apply the no_harakat if needed
     if text[0] in Arabic.hurufs:
@@ -230,9 +291,17 @@ def translitterate(text: str, no_harakat=False) -> str:
 
     def get_previous_word(word):
         """
-        checks if the given word is in global dict ar_dict and ends with a ى
-        :param word: the word to check
-        :return: an updated word if it has ى instead of ا
+        Replace a terminal alif with alif maqsuur when the word is in ``ar_dict``.
+
+        Parameters
+        ----------
+        word:
+            The full string built so far.
+
+        Returns
+        -------
+        str
+            Updated text with alif maqsuur substituted where applicable.
         """
         # pre-cleaning
         previous_word = Arabic.clean_harakats(word.split(" ")[-1])

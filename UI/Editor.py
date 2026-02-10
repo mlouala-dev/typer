@@ -19,8 +19,17 @@ from tools import G, T, S, translitteration, Audio
 
 class Typer(QTextEdit):
     """
-    The main widget after the window, this is the one which display what used is typing, providing some
-    interfacing with the other tools like right click menus & shortcuts
+    The main text editor widget.
+
+    This class extends QTextEdit to provide specialized features for the Typer application,
+    including:
+    - Custom syntax highlighting (TyperHighlighter).
+    - Auto-completion and prediction.
+    - Rich text formatting (bold, italic, headings, etc.).
+    - Integration with Quran and Hadith databases for insertions.
+    - Audio mapping visualization.
+    - Context menus for spell checking and synonyms.
+    - Handling of specific key events for text manipulation (e.g., transliteration).
     """
     _win: QMainWindow
 
@@ -46,6 +55,12 @@ class Typer(QTextEdit):
     blockSelectionChanged = pyqtSignal(int)
 
     def __init__(self, parent=None):
+        """
+        Initializes the Typer editor.
+
+        Sets up the UI, connects signals, initializes the spell checker and conjugator,
+        and configures the auto-complete label.
+        """
         super(Typer, self).__init__(parent)
         self._win = parent
         self.anchor = None
@@ -139,12 +154,15 @@ class Typer(QTextEdit):
 
     @property
     def word(self):
+        """
+        Gets the current word under the cursor or being typed.
+        """
         return self._word
 
     @word.setter
     def word(self, value):
         """
-        when word attr is set
+        Sets the current word. Resets typing timer if it's a new word.
         """
         # if this is a new word we update the time
         if not len(value):
@@ -155,7 +173,14 @@ class Typer(QTextEdit):
 
     def textOperation(self, text_cursor=None, operation=None):
         """
-        performs operation such as next_char previous_char etc
+        Helper to perform a cursor move operation and return the selected text.
+
+        Args:
+            text_cursor (QTextCursor, optional): The cursor to use. Defaults to current cursor.
+            operation (QTextCursor.MoveOperation): The move operation to perform.
+
+        Returns:
+            str: The text selected by the operation.
         """
         try:
             text_cursor.NextCharacter
@@ -189,6 +214,14 @@ class Typer(QTextEdit):
         return self.textOperation(*args, operation=QTextCursor.MoveOperation.PreviousWord)
 
     def loadPage(self, page: int = 0):
+        """
+        Loads the content of a specific page from the local book data.
+
+        Sets the HTML content, restores cursor position, and triggers background analysis.
+
+        Args:
+            page (int): The page index to load.
+        """
         try:
             self.setHtml(S.LOCAL.BOOK[page].content)
             tc = self.textCursor()
@@ -214,6 +247,9 @@ class Typer(QTextEdit):
             pass
 
     def initFormatting(self):
+        """
+        Resets and applies default formatting (font, block format) to the document.
+        """
         self.default_blockFormat = QTextBlockFormat()
         T.QOperator.ApplyDefault.BlockFormat(self.default_blockFormat)
 
@@ -238,7 +274,7 @@ class Typer(QTextEdit):
 
     def insertNote(self):
         """
-        adding a note in the current cursor's place
+        Inserts a warning/note symbol and text at the current cursor position.
         """
         c = self.textCursor()
         warning_format = '\u26A0 %s \u26A0️'
@@ -259,8 +295,10 @@ class Typer(QTextEdit):
 
     def applyOverallBlock(self, func):
         """
-        apply a given function to every blocks in selection
-        :param func: the function to apply
+        Applies a function to every text block in the current selection.
+
+        Args:
+            func (callable): A function that takes a QTextBlock as argument.
         """
         tc = self.textCursor()
 
@@ -280,9 +318,11 @@ class Typer(QTextEdit):
 
     def offsetIndent(self, direction: int, block: QTextBlock):
         """
-        indent of unindent the given block
-        :param direction: positive indents, negative unindent
-        :param block: the block to indent
+        Increases or decreases the indentation of a text block.
+
+        Args:
+            direction (int): +1 to indent, -1 to unindent.
+            block (QTextBlock): The block to modify.
         """
         # placing the cursor if ever the block was called for somewhere else than the KeyPress event
         tc = self.textCursor()
@@ -296,10 +336,12 @@ class Typer(QTextEdit):
 
     def applyStyle(self, check_function, apply_function, color=None):
         """
-        this little function applies a simple style to the selection
-        :param check_function: this function checks if the style's is applied or not
-        :param apply_function: this function applies the style, the function is something like lambda x: x.setBold
-        :param color: if we want to assign a QColor
+        Toggles a character style (bold, italic, etc.) on the current selection.
+
+        Args:
+            check_function (callable): Function to check if style is currently applied.
+            apply_function (callable): Function to apply/remove the style.
+            color (QColor, optional): Color to apply with the style.
         """
         if check_function and apply_function:
             # getting the previous character
@@ -328,12 +370,77 @@ class Typer(QTextEdit):
         cf.setFont(f)
         tc.setCharFormat(cf)
 
+    def applyAlignment(self, alignment: Qt.AlignmentFlag):
+        """
+        Applies paragraph alignment to the current selection.
+        """
+        def _apply(block: QTextBlock):
+            tc = self.textCursor()
+            tc.setPosition(block.position(), tc.MoveMode.MoveAnchor)
+            bf = tc.blockFormat()
+            bf.setAlignment(alignment)
+            tc.setBlockFormat(bf)
+
+        self.applyOverallBlock(_apply)
+
+    def applyListStyle(self, list_style: QTextListFormat.Style):
+        """
+        Applies a list style (bullet, numbered) to the current selection.
+        """
+        tc = self.textCursor()
+        b1, b2 = tc.selectionStart(), tc.selectionEnd()
+        s, e = min(b1, b2), max(b1, b2)
+
+        tc.setPosition(s, tc.MoveMode.MoveAnchor)
+        tc.movePosition(tc.MoveOperation.StartOfBlock, tc.MoveMode.MoveAnchor)
+        tc.setPosition(e, tc.MoveMode.KeepAnchor)
+        tc.movePosition(tc.MoveOperation.EndOfBlock, tc.MoveMode.KeepAnchor)
+
+        style = QTextListFormat()
+        style.setStyle(list_style)
+        style.setNumberSuffix(')')
+
+        previous = self.textCursor()
+        previous.movePosition(previous.MoveOperation.PreviousBlock, tc.MoveMode.MoveAnchor)
+        previous_list = previous.currentList()
+
+        if previous_list and tc.block().blockFormat().indent() >= previous_list.format().indent():
+            if previous_list.format().style() == QTextListFormat.Style.ListDecimal and list_style == QTextListFormat.Style.ListDecimal:
+                root_numbering = previous.block().textList().blockList().index(previous.block()) + 1
+                style.setNumberPrefix(f'{root_numbering}.')
+                style.setStyle(QTextListFormat.Style.ListUpperAlpha)
+            elif previous_list.format().style() == QTextListFormat.Style.ListDisc and list_style == QTextListFormat.Style.ListDisc:
+                style.setStyle(QTextListFormat.Style.ListSquare)
+
+        tc.createList(style)
+
+    def clearFormatting(self):
+        """
+        Resets character and block formatting to defaults for the selection.
+        """
+        tc = self.textCursor()
+        if not tc.hasSelection():
+            tc.select(tc.SelectionType.BlockUnderCursor)
+
+        tc.setCharFormat(self.default_textFormat)
+
+        def _reset_block(block: QTextBlock):
+            _tc = self.textCursor()
+            _tc.setPosition(block.position(), _tc.MoveMode.MoveAnchor)
+            _tc.setBlockFormat(self.default_blockFormat)
+            block.setUserState(0)
+
+        self.applyOverallBlock(_reset_block)
+
     def toggleFormat(self, style: TyperStyle = None, block: QTextBlock = None):
         """
-        Toggle a block format between the given one and the default one
-        FIXME: also applies to the previous paragraph
-        :param style: the style to apply / unapply
-        :param block: the block to apply the style
+        Toggles a specific block style (e.g., Header, Title).
+
+        If the style is already applied, reverts to default paragraph style.
+
+        Args:
+            style (TyperStyle): The style definition to apply.
+            block (QTextBlock, optional): The block to apply to. Defaults to current.
         """
         tc = self.textCursor()
 
@@ -366,10 +473,14 @@ class Typer(QTextEdit):
 
     def insertAyat(self, s, v, cmd=''):
         """
-        Insert a verse to text document
-        :param s: surat number
-        :param v: a list of all verses
-        :param cmd: the command to get these verse, like 2:4-6
+        Inserts a Quranic verse (Ayat) into the text.
+
+        Handles formatting for inline insertion vs. block insertion.
+
+        Args:
+            s (int): Surat number.
+            v (list): List of verse texts.
+            cmd (str): The command used to fetch the verse (e.g., "2:255").
         """
         # getting the block under cursor,
         tc = self.textCursor()
@@ -474,6 +585,12 @@ class Typer(QTextEdit):
         tc.endEditBlock()
 
     def insertBookSource(self, obj: S.LocalSettings.BookMap.Kitab | S.LocalSettings.BookMap.Bab | S.LocalSettings.BookMap.Hadith):
+        """
+        Inserts a formatted source citation (Kitab, Bab, or Hadith).
+
+        Args:
+            obj: The source object (Kitab, Bab, or Hadith).
+        """
         tc = self.textCursor()
         tc.select(tc.SelectionType.BlockUnderCursor)
         # if block has no length
@@ -520,7 +637,7 @@ class Typer(QTextEdit):
 
     def insertBookReference(self, obj: S.LocalSettings.BookMap.Kitab | S.LocalSettings.BookMap.Bab | S.LocalSettings.BookMap.Hadith):
         """
-        Insert a reference tag in text for page xref
+        Inserts a hidden reference tag for a source object.
         """
 
         if isinstance(obj, S.LocalSettings.BookMap.Kitab):
@@ -536,8 +653,10 @@ class Typer(QTextEdit):
 
     def quoteText(self, quote):
         """
-        Adding the char around the selection
-        :param quote: the quote character, either " ' ( or [
+        Wraps the selected text in quotes or brackets.
+
+        Args:
+            quote (str): The opening quote character.
         """
         # getting the HTML code of the selection
         html = T.HTML.extractTextFragment(self.textCursor().selection().toHtml())
@@ -569,6 +688,9 @@ class Typer(QTextEdit):
         self.textCursor().insertHtml(res)
 
     def displayPrediction(self):
+        """
+        Calculates and displays an auto-complete prediction based on the current context.
+        """
         tc = self.textCursor()
         tc.select(tc.SelectionType.WordUnderCursor)
         self.word = tc.selectedText()
@@ -622,6 +744,9 @@ class Typer(QTextEdit):
             self.WL_autoComplete.hide()
 
     def cursorPositionChange(self):
+        """
+        Signal handler for cursor position changes. Emits blockSelectionChanged if the block changes.
+        """
         blockNumber = self.document().findBlock(self.textCursor().position()).blockNumber()
 
         if blockNumber != self.currentBlock:
@@ -629,6 +754,16 @@ class Typer(QTextEdit):
             self.currentBlock = blockNumber
 
     def alter(self, block_id, start, end, text, mode):
+        """
+        Programmatically modifies text in a specific block (used by Tahsin/AI).
+
+        Args:
+            block_id (int): Index of the block.
+            start (int): Start position relative to block.
+            end (int): End position relative to block.
+            text (str): Text to insert/replace.
+            mode (str): Operation mode ('insert', 'replace', 'delete').
+        """
         doc: QTextDocument
         tc: QTextCursor
 
@@ -655,9 +790,7 @@ class Typer(QTextEdit):
     @staticmethod
     def correctWord(action: QAction):
         """
-        insert word's correction based on data
-        :param action: the QAction called from the popup menu
-        :var tc: the QTextCursor
+        Applies a spelling correction selected from the context menu.
         """
         tc, word = action.data()
         tc.insertHtml(word)
@@ -668,6 +801,12 @@ class Typer(QTextEdit):
         doc.setDefaultTextOption(QTextOption(Qt.AlignmentFlag.AlignLeft))
 
     def copyAs(self, mode: str):
+        """
+        Copies selected text to clipboard in a specific format.
+
+        Args:
+            mode (str): 'plain', 'html', or 'clean' (stripped HTML).
+        """
         tc = self.textCursor()
         mimedata = QMimeData()
 
@@ -734,10 +873,7 @@ class Typer(QTextEdit):
 
     def openConjugate(self, cursor: QTextCursor, word: str, state: bool):
         """
-        Show up the Conjugate dialog
-        :param cursor: the current word's textCursor
-        :param word: the verb
-        :param state: got by the signal
+        Opens the conjugation dialog for a specific verb.
         """
         # display the dialog
         self.D_conjugate.load(cursor, word)
@@ -745,12 +881,7 @@ class Typer(QTextEdit):
 
     def buildSynMenu(self, word: str, cursor: QTextCursor, menu: QMenu):
         """
-        Generate the synonyms menu from the db
-        TODO: maybe this should return a list of synonyms, and the main function add them in the popup menu
-        :param word: the word we want to search the synonyms for
-        :param cursor: the textCursor
-        :param menu: the source popupmenu
-        :return: the length of synonyms found
+        Populates a menu with synonyms for the given word.
         """
         def synonym(w: str) -> set:
             """
@@ -802,11 +933,7 @@ class Typer(QTextEdit):
 
     def buildSpellMenu(self, text: str, cursor: QTextCursor, menu: QMenu):
         """
-        Create a menu for the current corrections
-        :param text: the word to correct
-        :param cursor: the current textCursor
-        :param menu: the menu to append the results
-        :return: the length of the suggestions
+        Populates a menu with spelling suggestions for the given text.
         """
 
         # looking for corrections
@@ -820,10 +947,7 @@ class Typer(QTextEdit):
 
     def insertItemsToMenu(self, terms: set | list, cursor: QTextCursor, menu: QMenu):
         """
-        Add the items to the given menu setting the cursor as data
-        :param terms: the items to iter
-        :param cursor: the textCursor as data
-        :param menu: the QMenu to insert
+        Helper to add a list of terms as actions to a menu.
         """
         # looping through items
         for solution in terms:
@@ -834,6 +958,9 @@ class Typer(QTextEdit):
             menu.addAction(action)
 
     def upvoteGrammar(self, s: S.GLOBAL.CORPUS.Solution, text:str):
+        """
+        Submits feedback for grammar analysis.
+        """
         x1 = s.x1 if isinstance(s.x1, S.GLOBAL.CORPUS.Solution) else S.GLOBAL.CORPUS.Solution(role=s.x1)
         x2 = s.x2 if isinstance(s.x2, S.GLOBAL.CORPUS.Solution) else S.GLOBAL.CORPUS.Solution(role=s.x2)
         z = s.z if isinstance(s.z, S.GLOBAL.CORPUS.Solution) else S.GLOBAL.CORPUS.Solution(role=s.z)
@@ -864,7 +991,7 @@ class Typer(QTextEdit):
 
     def mousePressEvent(self, e: QMouseEvent) -> None:
         """
-        When mouse is pressed we check what word we have and what we can do
+        Handles mouse press. Checks for hyperlinks and Alt-click for quick spell check.
         """
 
         modifiers = QApplication.keyboardModifiers()
@@ -892,7 +1019,7 @@ class Typer(QTextEdit):
 
     def mouseReleaseEvent(self, e: QMouseEvent):
         """
-        implentation for hyperlinks
+        Handles mouse release to trigger hyperlink navigation.
         """
         if self.anchor:
             QDesktopServices.openUrl(QUrl(self.anchor))
@@ -904,7 +1031,15 @@ class Typer(QTextEdit):
     @G.log
     def keyPressEvent(self, e: QKeyEvent) -> None:
         """
-        The main function, handle every thing when a letter is typed
+        Handles key presses.
+
+        Implements custom logic for:
+        - Arabic glyphs/ligatures.
+        - Transliteration.
+        - Auto-completion (Tab).
+        - Formatting shortcuts.
+        - Quote wrapping.
+        - Fast typing correction.
         """
         tc: QTextCursor
 
@@ -1194,45 +1329,9 @@ class Typer(QTextEdit):
             # add numerotation
             # TODO: could be largely improved, customized numerotation, automatic determination of sub numering, etc
             elif key in (Qt.Key.Key_B, Qt.Key.Key_N):
-                tc = self.textCursor()
-                b1, b2 = tc.selectionStart(), tc.selectionEnd()
-                s, e = min(b1, b2), max(b1, b2)
-
-                tc.setPosition(s, tc.MoveMode.MoveAnchor)
-                tc.movePosition(tc.MoveOperation.StartOfBlock, tc.MoveMode.MoveAnchor)
-                tc.setPosition(e, tc.MoveMode.KeepAnchor)
-                tc.movePosition(tc.MoveOperation.EndOfBlock, tc.MoveMode.KeepAnchor)
-
-                style = QTextListFormat()
-                style.setStyle(QTextListFormat.Style.ListDisc if key == Qt.Key.Key_B else QTextListFormat.Style.ListDecimal)
-                style.setNumberSuffix(')')
-
-                previous = self.textCursor()
-                previous.movePosition(previous.MoveOperation.PreviousBlock, tc.MoveMode.MoveAnchor)
-                previous_list = previous.currentList()
-
-                if previous_list:
-                    # TODO: implement advanced list management
-                    # if (tc.block().blockFormat().indent() + 1) == previous_list.format().indent():
-                    #     previous_list.add(tc.block())
-                    # elif (tc.block().blockFormat().indent() + 1) < previous_list.format().indent():
-                    #     print(previous_list)
-
-                    if tc.block().blockFormat().indent() >= previous_list.format().indent():
-                        if previous_list.format().style() == QTextListFormat.Style.ListDecimal and key == Qt.Key.Key_N:
-                            root_numbering = previous.block().textList().blockList().index(previous.block()) + 1
-                            style.setNumberPrefix(f'{root_numbering}.')
-                            style.setStyle(QTextListFormat.Style.ListUpperAlpha)
-
-                        elif previous_list.format().style() == QTextListFormat.Style.ListDisc and key == Qt.Key.Key_B:
-                            style.setStyle(QTextListFormat.Style.ListSquare)
-                # if previous_list:
-                #     if (tc.block().blockFormat().indent() + 1) != previous_list.format().indent():
-                #         list = tc.createList(style)
-                # else:
-
-                list = tc.createList(style)
-
+                self.applyListStyle(
+                    QTextListFormat.Style.ListDisc if key == Qt.Key.Key_B else QTextListFormat.Style.ListDecimal
+                )
                 return
 
             # if we call some of the existing shortcuts... forward to parent
@@ -1336,9 +1435,7 @@ class Typer(QTextEdit):
 
     def canInsertFromMimeData(self, source):
         """
-        Allows the paste of image in the document
-        :param source: MimeData source
-        :return: ability to insert
+        Checks if the clipboard data contains an image or valid text.
         """
         # overrides if the source is an image
         if source.hasImage():
@@ -1349,6 +1446,9 @@ class Typer(QTextEdit):
             return super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source: QMimeData) -> None:
+        """
+        Handles pasting of data. Converts images to base64 HTML tags.
+        """
         if source.hasImage():
             # special behavior if we have an image
             # TODO: should be different, maybe only accept vector images ? maybe ask for a filename path ?
@@ -1370,9 +1470,10 @@ class Typer(QTextEdit):
 
     def contextMenuEvent(self, e: QContextMenuEvent):
         """
-        Displays the popup menu
-        TODO: reorder, hide header when useless, etc
-        :param e: context menu event
+        Builds and shows the context menu.
+
+        Adds options for copy formats, date/time insertion, audio management,
+        spell checking, synonyms, and grammar analysis.
         """
         # getting the current global pos of the cursor
         global_pos = self.mapToGlobal(e.pos())
@@ -1558,7 +1659,8 @@ class Typer(QTextEdit):
         tc.select(QTextCursor.SelectionType.WordUnderCursor)
 
         # if the block's flagged as incorrect
-        if block.userData().state == G.State_Correction and not checked:
+        user_data = block.userData()
+        if user_data and user_data.state == G.State_Correction and not checked:
             # we add suggestions for the given word
             M_suggestions = QMenu(f'Suggestions for "{text}"', M_main)
             M_suggestions.setIcon(G.icon('Hand-Held--Streamline-Core'))
@@ -1656,16 +1758,25 @@ class Typer(QTextEdit):
         M_main.exec(global_pos)
 
     def clear(self):
+        """
+        Clears the editor content and resets formatting.
+        """
         super().clear()
         self.textCursor().setBlockFormat(self.default_blockFormat)
 
     def resizeEvent(self, a0: QResizeEvent) -> None:
+        """
+        Handles resize events to update the audio map.
+        """
         self.W_audioMap.resize(5, a0.size().height())
         super().resizeEvent(a0)
         self.graphAudioMap()
         self.solveAudioMap()
 
     def wheelEvent(self, e: QWheelEvent) -> None:
+        """
+        Handles mouse wheel events for zooming (Ctrl+Wheel).
+        """
         if e.modifiers() == Qt.KeyboardModifier.ControlModifier:
             self.zoom(1 if e.angleDelta().y() > 0 else -1)
 
@@ -1673,12 +1784,21 @@ class Typer(QTextEdit):
         self.W_audioMap.update()
 
     def zoom(self, direction=1):
+        """
+        Adjusts the font size.
+        """
+        self.zoom_to(G.__font_size__ + direction)
+
+    def zoom_to(self, font_size: int):
+        """
+        Sets the editor font size to a specific value and refreshes the view.
+        """
         temp_page = S.LOCAL.BOOK.Page(
             T.Regex.complete_page_filter(self.toHtml()),
             self.textCursor().position()
         )
 
-        G.__font_size__ += direction
+        G.__font_size__ = int(font_size)
 
         T.Regex.update()
         self.document().setDefaultStyleSheet(T.QOperator.ApplyDefault.DocumentStyleSheet())

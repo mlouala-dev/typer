@@ -1,6 +1,11 @@
 # بسم الله الرحمان الرحيم
 """
-The Settings manager
+Settings and data managers.
+
+This module centralizes:
+- Global configuration and shared resources (themes, Quran DB, lexicon).
+- Local/project settings and persisted state (book pages, topics, PDF metadata).
+- Utilities for background jobs and parsing helpers used across the app.
 """
 import json
 import sqlite3
@@ -25,6 +30,12 @@ QDir.addSearchPath('typer', G.rsc_path('images/typer'))
 
 
 class _Pool(QThreadPool):
+    """
+    Thread pool with lightweight job tracking.
+
+    Tracks queued job names and emits a state signal when the active count changes.
+    Supports optional uniqueness keys to avoid duplicate jobs.
+    """
     state = pyqtSignal(int)
 
     def __init__(self):
@@ -35,14 +46,28 @@ class _Pool(QThreadPool):
 
     @property
     def count(self):
+        """
+        Number of running jobs tracked by this pool.
+        """
         return self._count
 
     @count.setter
     def count(self, val):
+        """
+        Update internal count and emit the state signal.
+        """
         self._count = val
         self.state.emit(self._count)
 
     def start(self, job, uniq=None, priority=0, weight=1):
+        """
+        Start a QRunnable and track it.
+
+        :param job: QRunnable instance with a `name` attribute.
+        :param uniq: optional uniqueness key to skip duplicates.
+        :param priority: Qt priority (unused here but kept for API parity).
+        :param weight: increments count by this value.
+        """
         if uniq and uniq in self.uniqids:
             return
         elif uniq:
@@ -57,10 +82,16 @@ class _Pool(QThreadPool):
         super().start(job)
 
     def jobDone(self, name: str):
+        """
+        Callback for non-unique jobs completion.
+        """
         self.jobs.remove(name)
         self.count -= 1
 
     def uniqJobDone(self, uniqid, name):
+        """
+        Callback for unique jobs completion; clears uniqid tracking.
+        """
         self.jobs.remove(name)
         self.uniqids.remove(uniqid)
         self.count -= 1
@@ -70,6 +101,12 @@ POOL = _Pool()
 
 
 class _Settings(QObject):
+    """
+    Base settings wrapper backed by a SQLite database.
+
+    Subclasses should populate `defaults` and call `loadCoreSettings()`
+    to ensure required keys are present.
+    """
     db: sqlite3.Connection
     cursor: sqlite3.Cursor
     defaults = {}
@@ -82,6 +119,9 @@ class _Settings(QObject):
         self.filename = ''
 
     def create_db_link(self):
+        """
+        Open or re-open the SQLite connection for the current filename.
+        """
         if self.db:
             self.db.close()
 
@@ -89,6 +129,9 @@ class _Settings(QObject):
         self.cursor = self.db.cursor()
 
     def buildCoreSettings(self):
+        """
+        Create the core settings table and populate it with defaults.
+        """
         creation_query = '''
         DROP TABLE IF EXISTS "settings";
         CREATE TABLE "settings" (
@@ -108,15 +151,25 @@ class _Settings(QObject):
 
         self.db.commit()
         return self.loadCoreSettings()
-
+    
     def loadCoreSettings(self) -> dict:
+        """
+        Load settings from the database, inserting any missing defaults.
+
+        Retrieves all settings from the 'settings' table. If the table is missing
+        or inaccessible, it triggers a rebuild via buildCoreSettings().
+        Also verifies that all keys in `self.defaults` exist in the loaded settings,
+        inserting default values for any that are missing.
+        """
         try:
+            # Attempt to fetch all key-value pairs from the settings table
             settings = {key: stg for key, stg in self.cursor.execute('SELECT * FROM settings').fetchall()}
 
         except sqlite3.OperationalError:
             G.error('Inconsistent config file, rebuild')
             settings = self.buildCoreSettings()
 
+        # Check for missing keys defined in defaults and add them if necessary
         for key, setting in self.defaults.items():
             if key not in settings:
                 G.error(f'Core setting "{key}" not found, updating the file')
@@ -124,18 +177,33 @@ class _Settings(QObject):
                 self.cursor.execute('INSERT INTO settings ("field", "value") VALUES (?, ?)', (key, setting))
                 self.db.commit()
 
+                # Update the local dictionary
                 settings[key] = setting
 
         return settings
 
     def saveSetting(self, setting):
+        """
+        Persist a single setting key from the instance attribute to the DB.
+        """
         self.cursor.execute('UPDATE settings SET value=? WHERE field=?', (self.__dict__[setting], setting))
         self.db.commit()
 
 
 class GlobalSettings(_Settings):
+    """
+    Application-wide settings and resources.
+
+    This includes Quran data access, UI styles, lexicon search, and corpus tools.
+    """
     class Quran:
+        """
+        Quran data loader backed by the bundled SQLite database.
+        """
         class Page:
+            """
+            Container for ayats belonging to a specific Quran page.
+            """
             def __init__(self, page: int):
                 self.num = page
                 self.ayats = []
@@ -144,6 +212,9 @@ class GlobalSettings(_Settings):
                 return f'[PAGE:{self.num} == {",".join(map(repr, self.ayats))}'
 
         class Ayat:
+            """
+            Represents a single ayat, linked to its surat and page.
+            """
             def __init__(self, num: int, text: str):
                 self.num = num
                 self.text = text
@@ -154,6 +225,9 @@ class GlobalSettings(_Settings):
                 return f'[{self.num}:{self.surat.num}@{self.page.num}]'
 
         class Surat:
+            """
+            Represents a surat and its metadata and ayats.
+            """
             def __init__(self, num: int, name: str, name_ar: str, rev: int, place: int):
                 self.num = num
                 self.name = name
@@ -168,6 +242,9 @@ class GlobalSettings(_Settings):
                 return f'[SURAT:{self.num} == {",".join(map(repr, self.ayats))}'
 
         def __init__(self):
+            """
+            Load the Quran DB and build surat/ayat/page mappings.
+            """
             self.db = sqlite3.connect(G.rsc_path('quran.db'))
             self.cursor = self.db.cursor()
 
@@ -208,6 +285,9 @@ class GlobalSettings(_Settings):
                 prev_surat = surat
 
         def getPageContent(self, num: int):
+            """
+            Group a page's ayats by surat boundaries.
+            """
             page_content = [[]]
             page = self.pages[num].ayats
             previous_surat = page[0].surat.num
@@ -222,13 +302,22 @@ class GlobalSettings(_Settings):
             return page_content
 
         def getSuratContent(self, num: int):
+            """
+            Return a list of ayat text for a given surat number.
+            """
             return [x.text for x in self.surats[num].ayats]
 
     class Style:
+        """
+        Base UI style helper; subclasses set palette and name.
+        """
         name = 'Empty'
         palette = QPalette()
 
         def apply(self):
+            """
+            Apply this style to the running QApplication.
+            """
             QApplication.setStyle(QStyleFactory.create("Fusion"))
             QApplication.setPalette(self.palette)
 
@@ -245,7 +334,7 @@ class GlobalSettings(_Settings):
         palette.setColor(QPalette.ColorRole.Base, QColor(28, 28, 28))
 
         palette.setColor(QPalette.ColorRole.AlternateBase, darkColor)
-        palette.setColor(QPalette.ColorRole.ToolTipBase, whiteText)
+        palette.setColor(QPalette.ColorRole.ToolTipBase, darkColor)
         palette.setColor(QPalette.ColorRole.ToolTipText, whiteText)
         palette.setColor(QPalette.ColorRole.Text, whiteText)
 
@@ -266,13 +355,21 @@ class GlobalSettings(_Settings):
         palette.setColor(QPalette.ColorRole.Button, QColor(215, 221, 232))
         palette.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
         palette.setColor(QPalette.ColorRole.HighlightedText, QColor(42, 130, 218))
+        palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
+        palette.setColor(QPalette.ColorRole.ToolTipText, QColor(30, 30, 30))
         pass
 
     class Lexicon:
+        """
+        Lexicon search and HTML formatting for dictionary entries.
+        """
         match_parenthesis = re.compile('(\(.*?\))')
         match_square_brackets = re.compile(r'(\[.*?])')
 
         class EntryContent:
+            """
+            A formatted content block for a lexicon entry.
+            """
             indent = {
                 '': 0,
                 'a': 1,
@@ -285,6 +382,9 @@ class GlobalSettings(_Settings):
                 self._content = content
 
             def post_treatment(self):
+                """
+                Apply formatting to bracketed content and return HTML.
+                """
                 content = ''
                 splitted_content = GlobalSettings.Lexicon.match_square_brackets.split(self._content)
                 for part in splitted_content:
@@ -296,6 +396,9 @@ class GlobalSettings(_Settings):
 
             @property
             def content(self):
+                """
+                Render the entry content as HTML with indentation.
+                """
                 return f'''<p align="justify" dir="ltr" style="margin-left:{pow(self.indent[self.type], 2) * 7}px;margin-right:10px;">
                 {self.post_treatment()}
                 </p>'''
@@ -308,6 +411,9 @@ class GlobalSettings(_Settings):
                 self._content += value
 
         class Entry(HTMLParser):
+            """
+            HTMLParser that converts lexicon XML entries into HTML snippets.
+            """
             needle = -1
             ignore = None
 
@@ -324,6 +430,9 @@ class GlobalSettings(_Settings):
                 ]
 
             def add_content(self, value):
+                """
+                Append normalized content to the current entry section.
+                """
                 nice_value = value.replace('\n', '')
                 nice_value = T.Regex.space_pattern.sub(' ', nice_value)
                 self.contents[-1].add_content(nice_value)
@@ -383,6 +492,9 @@ class GlobalSettings(_Settings):
                 return res
 
         def __init__(self):
+            """
+            Open the lexicon DB and cache barewords/roots lists.
+            """
             self.db = sqlite3.connect(G.rsc_path(f'lexicon.db'))
             self.cursor = self.db.cursor()
 
@@ -390,6 +502,9 @@ class GlobalSettings(_Settings):
             self.roots = self.fetchall_results('SELECT DISTINCT root FROM entry')
 
         def fetchall_results(self, *args):
+            """
+            Execute a query and flatten results into a list.
+            """
             res = []
             for p in self.cursor.execute(*args).fetchall():
                 res.extend(p)
@@ -423,6 +538,9 @@ class GlobalSettings(_Settings):
                 return None, None
 
         def find(self, needle):
+            """
+            Find a lexicon entry with progressively broader search strategies.
+            """
             if T.Regex.arabic_harakat.findall(needle):
                 res = self.search(needle)
             else:
@@ -463,6 +581,11 @@ class GlobalSettings(_Settings):
             return self.get_results(res)
 
     class Corpus(QRunnable):
+        """
+        Background corpus processing and tagging helpers.
+
+        Provides tokenization, scoring, and predictive parsing utilities.
+        """
         name = 'Corpus'
         db_path = G.appdata_path(r"corpus.db")
         grammar_loaded = False
@@ -472,6 +595,9 @@ class GlobalSettings(_Settings):
         level = 5
 
         class Solution:
+            """
+            Candidate solution for a word's role/position in the corpus.
+            """
             def __init__(self, word='', score=.0, role=0, pos=0, x1=0, x2=0, z=0):
                 self.word = word
                 self.score = score
@@ -505,9 +631,15 @@ class GlobalSettings(_Settings):
                 return ret
 
             def to_notify(self):
+                """
+                Whether this solution should be flagged as low confidence.
+                """
                 return GLOBAL.CORPUS.renote(self.score * 100) < 30
 
             def normalized_score(self):
+                """
+                Map raw score to a discrete severity bucket.
+                """
                 score = int(GLOBAL.CORPUS.renote(self.score * 100))
                 if score in range(0, 16):
                     return 4
@@ -521,6 +653,9 @@ class GlobalSettings(_Settings):
                     return 0
 
         class Word:
+            """
+            Lightweight word representation with ancestry context.
+            """
             def __init__(self, word, ancestors=('', ''), tag='', _weight=1):
                 self.word = str(word)
                 self.tag = tag
@@ -1126,6 +1261,8 @@ class GlobalSettings(_Settings):
         'theme': 'light',
         'toolbar': True,
         'text_toolbar': False,
+        'toolbar_size': 35,
+        'text_toolbar_size': 20,
         'last_file': '',
         'default_path': G.abs_path(),
         'update_default_path': True,
@@ -1137,6 +1274,8 @@ class GlobalSettings(_Settings):
         'arabic_font_family': 'Arial',
         'latin_font_family': 'Arial',
         'font_size': 14,
+        'emoji_size': 0.85,
+        'emoji_weight': 50,
         'check_grammar': True,
         'check_fast_typing': True,
         'tahsin': {
@@ -1167,9 +1306,13 @@ class GlobalSettings(_Settings):
         ('ui', (
             'toolbar',
             'text_toolbar',
+            'toolbar_size',
+            'text_toolbar_size',
             'arabic_font_family',
             'latin_font_family',
             'font_size',
+            'emoji_size',
+            'emoji_weight',
         )),
         ('files', (
             'last_file',
@@ -1509,6 +1652,8 @@ class GlobalSettings(_Settings):
         self.theme = self.defaults['theme']
         self.toolbar = self.defaults['toolbar']
         self.text_toolbar = self.defaults['text_toolbar']
+        self.toolbar_size = self.defaults['toolbar_size']
+        self.text_toolbar_size = self.defaults['text_toolbar_size']
         self.last_file = self.defaults['last_file']
         self.default_path = self.defaults['default_path']
         self.auto_load = self.defaults['auto_load']
@@ -1538,6 +1683,11 @@ class GlobalSettings(_Settings):
 
         self.step.emit(100, f'Theme "{self.theme}" loaded')
 
+    def setLang(self, lang: str):
+        self.lang = lang
+        G.load_lang(lang)
+        self.step.emit(100, f'Lang "{self.lang}" loaded')
+
     def setLastFile(self, filename: str):
         self.last_file = filename
         self.saveSetting('last_file')
@@ -1562,6 +1712,7 @@ class GlobalSettings(_Settings):
         self.setTheme(settings['theme'])
 
         self.lang = settings['lang']
+        G.load_lang(self.lang)
         self.LEXICON = GlobalSettings.Lexicon()
 
         self.default_path = settings['default_path']
@@ -1575,6 +1726,8 @@ class GlobalSettings(_Settings):
         self.update_default_path = bool(settings['update_default_path'])
         self.toolbar = bool(settings['toolbar'])
         self.text_toolbar = bool(settings['text_toolbar'])
+        self.toolbar_size = int(settings.get('toolbar_size', self.defaults['toolbar_size']))
+        self.text_toolbar_size = int(settings.get('text_toolbar_size', self.defaults['text_toolbar_size']))
 
         self.setAudioRecordPath(settings['audio_record_path'])
         self.audio_input_device = settings['audio_input_device']
@@ -1589,6 +1742,11 @@ class GlobalSettings(_Settings):
 
         self.font_size = int(settings['font_size'])
         G.__font_size__ = self.font_size
+
+        self.emoji_size = float(settings.get('emoji_size', self.defaults['emoji_size']))
+        self.emoji_weight = int(settings.get('emoji_weight', self.defaults['emoji_weight']))
+        G.__emoji_scale__ = self.emoji_size
+        G.__emoji_weight__ = self.emoji_weight
 
         self.CORPUS.init()
         self.check_grammar = bool(settings['check_grammar'])
@@ -1610,6 +1768,11 @@ class GlobalSettings(_Settings):
 
 
 class LocalSettings(_Settings):
+    """
+    Project-specific settings and persisted data.
+
+    Handles book pages, topics, PDF metadata, and visual state for a project file.
+    """
     defaults = {
         'pdf_name': '',
         'pdf_data': b'',
@@ -1710,6 +1873,7 @@ class LocalSettings(_Settings):
 
             self._mod.clear()
 
+        @G.log
         def setModified(self, page: int):
             self._mod.add(page)
 
@@ -2166,6 +2330,9 @@ class LocalSettings(_Settings):
     # global settings
 
     def createSettings(self, filename: str = ''):
+        """
+        Initialize a new project database and core settings.
+        """
         self.filename = filename
         self.create_db_link()
 
@@ -2201,6 +2368,9 @@ class LocalSettings(_Settings):
         self.BOOK = LocalSettings.Book(self.db, self.cursor)
 
     def loadSettings(self, filename: str = ''):
+        """
+        Load an existing project database and hydrate runtime state.
+        """
         self.step.emit(0, f'Loading "{self.filename}"')
 
         self.filename = filename
@@ -2317,6 +2487,9 @@ class LocalSettings(_Settings):
 
     @G.log
     def saveAllSettings(self):
+        """
+        Persist all settings, book pages, and visual state to disk.
+        """
         if not self.db:
             return
 
@@ -2340,6 +2513,9 @@ class LocalSettings(_Settings):
 
     @G.log
     def saveVisualSettings(self):
+        """
+        Persist only the visual/UI settings to disk.
+        """
         if not self.cursor:
             return
         self.cursor.executemany('UPDATE settings SET value=? WHERE field=?',
@@ -2415,6 +2591,9 @@ class LocalSettings(_Settings):
     # PDF
     @staticmethod
     def createPDF(data: bytes):
+        """
+        Write raw PDF bytes to a temporary file and return its path.
+        """
         fp = tempfile.mktemp()
 
         with open(fp, 'wb') as f:
@@ -2423,6 +2602,9 @@ class LocalSettings(_Settings):
         return fp
 
     def digestPDF(self, pdf_file: str):
+        """
+        Load PDF data from a file and persist it in project settings.
+        """
         with open(pdf_file, 'rb') as f:
             self.pdf_data = f.read()
 
@@ -2448,6 +2630,9 @@ class LocalSettings(_Settings):
 
 
 class ConfigObject(object):
+    """
+    Lightweight configuration container built from dictionaries.
+    """
     def __init__(self, data=None):
         self.sections = {}
 
@@ -2455,6 +2640,9 @@ class ConfigObject(object):
             self.load_from_dict(data)
 
     def display(self):
+        """
+        Return a human-readable string for the current config contents.
+        """
         result = ['Configuration File']
         for section in self.sections:
             result.append(f'[{section}]')
@@ -2463,6 +2651,9 @@ class ConfigObject(object):
         return '\n'.join(result)
 
     def load_from_dict(self, data: dict):
+        """
+        Populate sections from a nested dictionary structure.
+        """
         for section, options in data.items():
             if not isinstance(options, dict):
                 continue
