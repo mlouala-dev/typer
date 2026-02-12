@@ -38,16 +38,26 @@ class TyperStyle:
         *args:
             One of the supported input forms described above.
         """
-        # Forward to the subclass apply() based on argument type.
+        # Forward to the subclass apply() based on argument type and
+        # re-apply the mutated formats back to the source.
         if len(args) == 1:
             tc = args[0]
             if isinstance(tc, QTextCursor):
                 # Cursor: apply based on cursor's current block and char format.
-                self.apply(tc.blockFormat(), tc.blockCharFormat())
+                block_format = tc.blockFormat()
+                char_format = tc.blockCharFormat()
+                self.apply(block_format, char_format)
+                tc.setBlockFormat(block_format)
+                tc.setBlockCharFormat(char_format)
 
             elif isinstance(tc, QTextBlock):
                 # Block: apply based on block and its stored char format.
-                self.apply(tc.blockFormat(), tc.charFormat())
+                cursor = QTextCursor(tc)
+                block_format = tc.blockFormat()
+                char_format = tc.charFormat()
+                self.apply(block_format, char_format)
+                cursor.setBlockFormat(block_format)
+                cursor.setBlockCharFormat(char_format)
 
         # Two args implies (QTextBlockFormat, QTextCharFormat).
         elif len(args) == 2:

@@ -1,7 +1,17 @@
+"""
+Typer main application module.
+
+This module defines the primary Qt application window (`TyperWIN`) and the
+custom QApplication (`TApp`). It wires together the editor, PDF viewer,
+toolbars, dialogs, and background workers, and it owns the project lifecycle
+(open/save/export), UI state persistence, and global shortcuts.
+"""
 # بسم الله الرحمان الرحيم
 import sys
 import os
 import time
+import json
+import string
 
 from functools import partial
 from shutil import copyfile
@@ -23,6 +33,12 @@ from tools.AI import GeminiGeneration
 
 
 def except_hook(cls, exception, traceback):
+    """
+    Global exception hook for Qt.
+
+    Logs the exception through the application's logger, then delegates to the
+    original Python exception hook to preserve default behavior.
+    """
     G.error_exception(exception, traceback)
     sys.__excepthook__(cls, exception, traceback)
 
@@ -116,6 +132,12 @@ class TyperWIN(QMainWindow):
         G.SHORTCUT['zoom_in'].register(self, partial(self.formatZoom, 1))
         G.SHORTCUT['zoom_out'].register(self, partial(self.formatZoom, -1))
         G.SHORTCUT['zoom_reset'].register(self, self.formatZoomReset)
+        G.SHORTCUT['undo'].register(self, self.typer.undo)
+        G.SHORTCUT['redo'].register(self, self.typer.redo)
+        G.SHORTCUT['cut'].register(self, self.typer.cut)
+        G.SHORTCUT['copy'].register(self, self.typer.copy)
+        G.SHORTCUT['paste'].register(self, self.typer.paste)
+        G.SHORTCUT['select_all'].register(self, self.typer.selectAll)
 
         self.viewer = PDF.Viewer(self)
         self.topic_display = TopicsBar(self)
@@ -460,6 +482,7 @@ class TyperWIN(QMainWindow):
             # and finally save to the new file
             self.saveProject()
 
+    @G.log
     def saveProject(self):
         """
         Saves the current state of the project to the active database file.
@@ -468,7 +491,7 @@ class TyperWIN(QMainWindow):
         Backs up the database, saves the current page content, saves all modified pages,
         and persists UI settings.
         """
-
+        
         # if file hasn't been saved yet : ask for file
         if not S.LOCAL.db:
             self.newProjectDialog()
@@ -548,7 +571,7 @@ class TyperWIN(QMainWindow):
                 s, v = cmd.split(':')
 
             # we get the page where the ayat is in the Quran
-            # FIXME: need adjustment, database in inaccurate
+            # FIXME: need adjustment, database is inaccurate
             q = db.exec(f"SELECT page FROM pages WHERE surat={s} AND verse>={v}")
             q.next()
             page = q.value(0) + 1
@@ -1146,21 +1169,7 @@ class TyperWIN(QMainWindow):
 
         This is useful when the language changes or shortcuts are reconfigured.
         """
-        shortcut_names = [
-            'new', 'open', 'save', 'saveas', 'ref',
-            'tahsin', 'refresh_tahsin',
-            'find', 'navigator', 'listen', 'note',
-            'pdf', 'html', 'viewer', 'settings', 'lexicon', 'bookmark',
-            'quran_search', 'quran_insert', 'book_search', 'book_jumper', 'hadith_search',
-            'bold', 'italic', 'underline', 'strike', 'clear_format',
-            'h1', 'h2', 'h3', 'h4',
-            'aleft', 'acenter', 'aright', 'ajustify',
-            'indent', 'outdent', 'list_bullet', 'list_number',
-            'zoom_in', 'zoom_out', 'zoom_reset'
-        ]
-
-        for name in shortcut_names:
-            action = G.SHORTCUT[name]
+        for name, action in G.SHORTCUT.items():
             base = G.tr(f'shortcut.{name}')
             if action._shortcut:
                 text = f'{base} ({action._shortcut})'
@@ -1179,39 +1188,127 @@ class TyperWIN(QMainWindow):
                 button.setToolTip(G.SHORTCUT[name].text())
 
     def formatBold(self):
+        """
+        Toggles bold formatting for the current selection/cursor.
+        """
         self.typer.applyStyle(lambda x: x.bold(), lambda y: y.setBold)
 
     def formatItalic(self):
+        """
+        Toggles italic formatting for the current selection/cursor.
+        """
         self.typer.applyStyle(lambda x: x.italic(), lambda y: y.setItalic)
 
     def formatUnderline(self):
+        """
+        Toggles underline formatting for the current selection/cursor.
+        """
         self.typer.applyStyle(lambda x: x.underline(), lambda y: y.setUnderline)
 
     def formatStrike(self):
+        """
+        Toggles strike-through formatting for the current selection/cursor.
+        """
         self.typer.applyStyle(lambda x: x.strikeOut(), lambda y: y.setStrikeOut)
 
     def formatClear(self):
+        """
+        Clears any character/paragraph formatting in the current selection.
+        """
         self.typer.clearFormatting()
         self.typer.contentChanged.emit()
 
     def formatHeading(self, style):
+        """
+        Applies a heading style to the current block(s).
+
+        Args:
+            style: A style constant from `tools.styles.Styles`, or None for normal text.
+        """
         self.typer.applyOverallBlock(partial(self.typer.toggleFormat, style))
         self.typer.contentChanged.emit()
 
     def formatAlign(self, alignment: Qt.AlignmentFlag):
+        """
+        Aligns the current paragraph block(s).
+
+        Args:
+            alignment (Qt.AlignmentFlag): Target alignment (left/center/right/justify).
+        """
         self.typer.applyAlignment(alignment)
 
     def formatIndent(self, direction: int):
+        """
+        Indents or outdents the current paragraph block(s).
+
+        Args:
+            direction (int): Positive to indent, negative to outdent.
+        """
         self.typer.applyOverallBlock(partial(self.typer.offsetIndent, direction))
 
     def formatList(self, list_style: QTextListFormat.Style):
+        """
+        Applies a list style to the current selection.
+
+        Args:
+            list_style (QTextListFormat.Style): Bullet/numbered list style.
+        """
         self.typer.applyListStyle(list_style)
 
     def formatZoom(self, direction: int):
+        """
+        Zooms the editor in or out by one step.
+
+        Args:
+            direction (int): Positive to zoom in, negative to zoom out.
+        """
         self.typer.zoom(direction)
 
     def formatZoomReset(self):
+        """
+        Resets editor zoom to the default font size from global settings.
+        """
         self.typer.zoom_to(S.GLOBAL.defaults['font_size'])
+
+    def _get_special_styles_list(self) -> list[dict]:
+        raw = getattr(S.GLOBAL, 'special_styles', [])
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw) if raw else []
+            except (TypeError, json.JSONDecodeError):
+                data = []
+        elif isinstance(raw, dict):
+            data = list(raw.values())
+        elif isinstance(raw, list):
+            data = raw
+        else:
+            data = []
+        return [item for item in data if isinstance(item, dict)]
+
+    def applySpecialStyle(self, item: dict):
+        """
+        Apply a special style action from settings.
+        """
+        action = str(item.get('action', 'style')).lower()
+        if action == 'insert_html':
+            html = item.get('html', '')
+            self.typer._insert_special_html(html, item.get('smart_space', False))
+            return
+
+        toggle = str(item.get('toggle', '')).lower()
+        style_map = {
+            'bold': (lambda f: f.bold(), lambda f: f.setBold),
+            'italic': (lambda f: f.italic(), lambda f: f.setItalic),
+            'underline': (lambda f: f.underline(), lambda f: f.setUnderline),
+        }
+        check_fn, apply_fn = style_map.get(toggle, (None, None))
+        color = None
+        color_value = item.get('color')
+        if isinstance(color_value, str) and color_value:
+            color = QColor(color_value)
+            if not color.isValid():
+                color = None
+        self.typer.applyStyle(check_fn, apply_fn, color)
 
     def buildMenuBar(self):
         """
@@ -1231,11 +1328,11 @@ class TyperWIN(QMainWindow):
         project_menu = menu_bar.addMenu(G.tr('menu.project'))
         add_actions(project_menu, 'new', 'open', 'save', 'saveas', '-', 'ref')
 
+        edit_menu = menu_bar.addMenu(G.tr('menu.edit'))
+        add_actions(edit_menu, 'undo', 'redo', '-', 'cut', 'copy', 'paste', 'select_all', '-', 'find', 'book_search', 'note')
+
         export_menu = menu_bar.addMenu(G.tr('menu.export'))
         add_actions(export_menu, 'pdf', 'html')
-
-        edit_menu = menu_bar.addMenu(G.tr('menu.edit'))
-        add_actions(edit_menu, 'find', 'book_search', 'note')
 
         format_menu = menu_bar.addMenu(G.tr('menu.format'))
         format_text_menu = format_menu.addMenu(G.tr('menu.format_text'))
@@ -1252,6 +1349,18 @@ class TyperWIN(QMainWindow):
 
         format_zoom_menu = format_menu.addMenu(G.tr('menu.format_zoom'))
         add_actions(format_zoom_menu, 'zoom_in', 'zoom_out', 'zoom_reset')
+
+        special_styles = self._get_special_styles_list()
+        if special_styles:
+            special_menu = format_menu.addMenu(G.tr('menu.special_styles'))
+            for item in special_styles:
+                label = str(item.get('name') or item.get('shortcut') or '').strip() or G.tr('menu.special_styles')
+                action = QAction(label, self)
+                shortcut = item.get('shortcut')
+                if isinstance(shortcut, str) and shortcut:
+                    action.setShortcut(QKeySequence(shortcut))
+                action.triggered.connect(partial(self.applySpecialStyle, item))
+                special_menu.addAction(action)
 
         view_menu = menu_bar.addMenu(G.tr('menu.view'))
         add_actions(view_menu, 'viewer', 'bookmark', 'navigator')
@@ -1457,6 +1566,10 @@ class TyperWIN(QMainWindow):
         if modifiers == Qt.KeyboardModifier.ControlModifier and e.key() == Qt.Key.Key_G:
             self.goTo()
 
+        # All the Control modifiers
+        elif modifiers == Qt.KeyboardModifier.ControlModifier and e.key() == Qt.Key.Key_S:
+            self.saveProject()
+
         elif modifiers == Qt.KeyboardModifier.AltModifier and e.key() == Qt.Key.Key_S:
             self.jumper.show()
 
@@ -1572,6 +1685,9 @@ class TyperWIN(QMainWindow):
 
 class TApp(QApplication):
     def __init__(self, *args, **kwargs):
+        """
+        Initializes the Qt application with platform-specific attributes.
+        """
         super().__init__(*args, **kwargs)
         self.setAttribute(Qt.ApplicationAttribute.AA_NativeWindows, True)
 
@@ -1590,7 +1706,17 @@ class TApp(QApplication):
 if __name__ == "__main__":
     # os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "0"
     # os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "1"
-    app = TApp(sys.argv)
+    # Set high-DPI policy before creating the application object.
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.RoundPreferFloor
+    )
+    # PyQt6 removed AA_UseHighDpiPixmaps; keep compatibility with older bindings if present.
+    if hasattr(Qt.ApplicationAttribute, "AA_UseHighDpiPixmaps"):
+        QGuiApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
+    argv = list(sys.argv)
+    if sys.platform.startswith("win") and "-platform" not in argv:
+        argv += ["-platform", "windows:dpiawareness=1"]
+    app = TApp(argv)
 
     desktop = app.primaryScreen()
 

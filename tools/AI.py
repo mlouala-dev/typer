@@ -12,6 +12,8 @@ from markdownify import markdownify as md
 from google import genai
 from PyQt6.QtCore import QRunnable
 
+from tools import G
+
 
 
 # Prompt template for processing Hadith texts with explanations.
@@ -207,7 +209,6 @@ class GeminiGeneration(QRunnable):
         6. Emits the final HTML via the callback function.
         """
         answer = ''
-        print(self.payload['step'], len(self.payload['parts']))
         step = self.payload['step']
         parts = self.payload['parts']
         html_part = self.payload['html_part']
@@ -247,8 +248,6 @@ class GeminiGeneration(QRunnable):
                 prompt = PROMPT_HADITH.format(hadith=part, explanation=next_part)
                 two_part_case = True
                 
-            print('detected', len(audio_tags), 'audio tags')
-                
             # Call Gemini API
             response = self.client.models.generate_content(model="gemini-3-pro-preview", contents=prompt)
             gemini_answer = response.text
@@ -284,8 +283,12 @@ class GeminiGeneration(QRunnable):
             if two_part_case:
                 # Rebuild the original Arabic hadith line with styling.
                 # We expect the format: Number [SubNumber] Text (Degree)
-                # Filter out None and empty strings from split result
-                num, sub_num, matn, degre = list(filter(lambda x: len(x) if x is not None else True, self.separate_text_detect.split(part.strip())))
+                # Fall back gracefully when the input doesn't match the expected pattern.
+                num = sub_num = degre = None
+                matn = part.strip()
+                match = self.separate_text_detect.match(matn)
+                if match:
+                    num, sub_num, matn, degre = match.groups()
                 arabic_part = '<p align="justify" style=" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:10px;">'
                 
                 # Add the first audio tag if present (usually for the Hadith arabic text)
@@ -312,15 +315,13 @@ class GeminiGeneration(QRunnable):
             self.callback_fn(step, answer)
         
         except AssertionError:
-            print('Assertion fail')
             self.callback_fn(step)
         
         except Exception as e:
             # Fallback: return raw HTML if model processing fails.
-            print(traceback.format_exc())
-            print(e)
+            G.error_exception(e, e.__traceback__)
             # If it was a two-part case, return both parts concatenated, otherwise just the current part
-            self.callback_fn(step, html_part + parts[step + 1] if two_part_case else '')
+            self.callback_fn(step, html_part + (parts[step + 1] if two_part_case else ''))
             
         self.done(self.name)
         

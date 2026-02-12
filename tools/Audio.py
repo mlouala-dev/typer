@@ -324,6 +324,7 @@ class solveAudioMapping(QRunnable):
             if T.HTML.hasParagraphTime(html_block):
                 solve = S.GLOBAL.AUDIOMAP.find(T.HTML.paragraphTime(html_block))
                 blocks[i - 1] = solve
+                
             else:
                 blocks[i - 1] = -2
 

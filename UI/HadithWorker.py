@@ -138,6 +138,50 @@ class EntityFilter(QComboBox):
             )
 
 
+class HadithInsertDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle(G.tr('dialogs.hadith_insert.title'))
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setModal(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(6)
+
+        label = QLabel(G.tr('dialogs.hadith_insert.prompt'))
+        layout.addWidget(label)
+
+        self.number_check = QCheckBox(G.tr('dialogs.hadith_insert.number'))
+        self.text_check = QCheckBox(G.tr('dialogs.hadith_insert.text'))
+        self.grade_check = QCheckBox(G.tr('dialogs.hadith_insert.grade'))
+
+        self.number_check.setChecked(True)
+        self.text_check.setChecked(True)
+        self.grade_check.setChecked(False)
+
+        layout.addWidget(self.number_check)
+        layout.addWidget(self.text_check)
+        layout.addWidget(self.grade_check)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.setLayout(layout)
+
+    def selections(self):
+        return (
+            self.number_check.isChecked(),
+            self.text_check.isChecked(),
+            self.grade_check.isChecked()
+        )
+
+
 class HadithSearch(QWidget):
     db: QSqlDatabase
     hadiths: [Hadith]
@@ -281,8 +325,32 @@ class HadithSearch(QWidget):
         hid = item.data(0, Qt.ItemDataRole.UserRole)
         hadith = self.hadiths[hid]
 
-        self.result_click.emit(hadith.toPlainText())
+        selections = self._prompt_insert_options()
+        if selections is None:
+            return
+
+        include_number, include_text, include_grade = selections
+        parts = []
+
+        if include_number and hadith.id != -1:
+            parts.append(str(hadith.id))
+        if include_text:
+            parts.append(hadith.hadith)
+        if include_grade and hadith.grade:
+            parts.append(f'({hadith.grade})')
+
+        result = ' '.join([part for part in parts if part])
+        if not result:
+            return
+
+        self.result_click.emit(result)
         # self.close()
+
+    def _prompt_insert_options(self):
+        dialog = HadithInsertDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return dialog.selections()
+        return None
 
     def refresh(self, books: dict, entities: dict, hadiths: list):
         self.books.update(books)

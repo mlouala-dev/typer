@@ -1,8 +1,19 @@
+"""
+Typer editor widget module.
+
+This module provides the main rich-text editor (`Typer`), its syntax
+highlighter (`TyperHighlighter`), and the audio map overlay widget
+(`TyperAudioMap`). It encapsulates formatting, prediction, spell checking,
+Quran/Hadith insertion, audio mapping, and context menu logic.
+"""
+
 # بسم الله الرحمان الرحيم
 import re
 import string
 import os
 import sqlite3
+import json
+import html
 from time import time, localtime, strftime
 from functools import partial
 from symspellpy import Verbosity
@@ -50,9 +61,102 @@ class Typer(QTextEdit):
         'rahum': 'k'
     }
 
+    _alt_shortcut_keys = None
+    _special_styles_cache = None
+    _special_styles_cache_src = None
+
     contentChanged = pyqtSignal()
     contentEdited = pyqtSignal()
     blockSelectionChanged = pyqtSignal(int)
+
+    @classmethod
+    def _alt_shortcut_keys_cached(cls):
+        if cls._alt_shortcut_keys is None:
+            keys = set()
+            for action in G.SHORTCUT.values():
+                seq = getattr(action, "_shortcut", "")
+                if not seq:
+                    continue
+                combo = QKeySequence(seq)[0]
+                if combo.keyboardModifiers() == Qt.KeyboardModifier.AltModifier:
+                    key = combo.key()
+                    if key != Qt.Key.Key_unknown:
+                        keys.add(key)
+            keys.add(Qt.Key.Key_F)
+            cls._alt_shortcut_keys = frozenset(keys)
+        return cls._alt_shortcut_keys
+
+    @classmethod
+    def _special_styles_cached(cls):
+        raw = getattr(S.GLOBAL, 'special_styles', '')
+        if raw == cls._special_styles_cache_src and cls._special_styles_cache is not None:
+            return cls._special_styles_cache
+
+        cls._special_styles_cache_src = raw
+        cls._special_styles_cache = cls._build_special_styles_map(raw)
+        return cls._special_styles_cache
+
+    @classmethod
+    def _build_special_styles_map(cls, raw) -> dict:
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw) if raw else []
+            except (TypeError, json.JSONDecodeError):
+                return {}
+        elif isinstance(raw, dict):
+            data = list(raw.values())
+        elif isinstance(raw, list):
+            data = raw
+        else:
+            return {}
+
+        style_map = {
+            'bold': (lambda f: f.bold(), lambda f: f.setBold),
+            'italic': (lambda f: f.italic(), lambda f: f.setItalic),
+            'underline': (lambda f: f.underline(), lambda f: f.setUnderline),
+        }
+
+        actions = {}
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            shortcut = item.get('shortcut')
+            if not shortcut or not isinstance(shortcut, str):
+                continue
+            combo = QKeySequence(shortcut)[0]
+            combo_mods = combo.keyboardModifiers()
+            combo_key = combo.key()
+            mods = combo_mods.value if hasattr(combo_mods, 'value') else int(combo_mods)
+            key = combo_key.value if hasattr(combo_key, 'value') else int(combo_key)
+            if key == int(Qt.Key.Key_unknown):
+                continue
+
+            action = str(item.get('action', 'style')).lower()
+            if action == 'style':
+                toggle = str(item.get('toggle', '')).lower()
+                check_fn, apply_fn = style_map.get(toggle, (None, None))
+                color_value = item.get('color')
+                color = None
+                if isinstance(color_value, str) and color_value:
+                    color = QColor(color_value)
+                    if not color.isValid():
+                        color = None
+                actions[(mods, key)] = {
+                    'action': 'style',
+                    'check': check_fn,
+                    'apply': apply_fn,
+                    'color': color,
+                }
+            elif action == 'insert_html':
+                html = item.get('html', '')
+                if not isinstance(html, str) or not html:
+                    continue
+                actions[(mods, key)] = {
+                    'action': 'insert_html',
+                    'html': html,
+                    'smart_space': bool(item.get('smart_space', False)),
+                }
+        return actions
 
     def __init__(self, parent=None):
         """
@@ -60,6 +164,9 @@ class Typer(QTextEdit):
 
         Sets up the UI, connects signals, initializes the spell checker and conjugator,
         and configures the auto-complete label.
+
+        Args:
+            parent: parent.
         """
         super(Typer, self).__init__(parent)
         self._win = parent
@@ -105,6 +212,15 @@ class Typer(QTextEdit):
         """)
 
         def opacity_effect(opacity=1.0):
+            """
+            Build an opacity effect for the autocomplete label.
+
+            Args:
+                opacity (float): Opacity value in the range 0.0-1.0.
+
+            Returns:
+                QGraphicsOpacityEffect: The configured effect instance.
+            """
             effect = QGraphicsOpacityEffect(self)
             effect.setOpacity(opacity)
             return effect
@@ -156,6 +272,9 @@ class Typer(QTextEdit):
     def word(self):
         """
         Gets the current word under the cursor or being typed.
+
+        Args:
+            None.
         """
         return self._word
 
@@ -163,6 +282,9 @@ class Typer(QTextEdit):
     def word(self, value):
         """
         Sets the current word. Resets typing timer if it's a new word.
+
+        Args:
+            value: value.
         """
         # if this is a new word we update the time
         if not len(value):
@@ -193,6 +315,12 @@ class Typer(QTextEdit):
 
     @property
     def next_character(self) -> str:
+        """
+        Returns the character immediately after the cursor.
+
+        Returns:
+            str: The next character, or an empty string if not available.
+        """
         try:
             return self.textOperation(self.textCursor(), operation=QTextCursor.MoveOperation.NextCharacter)[0]
         except IndexError:
@@ -200,6 +328,12 @@ class Typer(QTextEdit):
 
     @property
     def previous_character(self) -> str:
+        """
+        Returns the character immediately before the cursor.
+
+        Returns:
+            str: The previous character, or an empty string if not available.
+        """
         try:
             return self.textOperation(self.textCursor(), operation=QTextCursor.MoveOperation.PreviousCharacter)[0]
         except IndexError:
@@ -207,10 +341,30 @@ class Typer(QTextEdit):
 
     @property
     def next_word(self, *args) -> str:
+        """
+        Returns the next word from the given cursor (or current cursor).
+
+        Args:
+            args: Optional QTextCursor or other positional arguments forwarded
+                to `textOperation` for selection context.
+
+        Returns:
+            str: The next word text.
+        """
         return self.textOperation(*args, operation=QTextCursor.MoveOperation.NextWord)
 
     @property
     def previous_word(self, *args) -> str:
+        """
+        Returns the previous word from the given cursor (or current cursor).
+
+        Args:
+            args: Optional QTextCursor or other positional arguments forwarded
+                to `textOperation` for selection context.
+
+        Returns:
+            str: The previous word text.
+        """
         return self.textOperation(*args, operation=QTextCursor.MoveOperation.PreviousWord)
 
     def loadPage(self, page: int = 0):
@@ -230,6 +384,13 @@ class Typer(QTextEdit):
             self.ensureCursorVisible()
 
             def forward_analysis(*args, **kwargs):
+                """
+                Perform grammar analysis and refresh highlighting/UI.
+
+                Args:
+                    args: Positional args forwarded to the corpus solver.
+                    kwargs: Keyword args forwarded to the corpus solver.
+                """
                 S.GLOBAL.CORPUS.get_solutions(*args, **kwargs)
                 self.W_syntaxHighlighter.rehighlight()
                 self.update()
@@ -249,6 +410,9 @@ class Typer(QTextEdit):
     def initFormatting(self):
         """
         Resets and applies default formatting (font, block format) to the document.
+
+        Args:
+            None.
         """
         self.default_blockFormat = QTextBlockFormat()
         T.QOperator.ApplyDefault.BlockFormat(self.default_blockFormat)
@@ -272,9 +436,38 @@ class Typer(QTextEdit):
         self.document().setDocumentMargin(10)
         self.textCursor().setBlockFormat(self.default_blockFormat)
 
+    def _insert_special_html(self, html_text: str, smart_space: bool = False) -> bool:
+        if not isinstance(html_text, str) or not html_text:
+            return False
+
+        tc = self.textCursor()
+        tc.beginEditBlock()
+        bullet = html_text
+        if '...' in bullet:
+            selected_text = tc.selectedText()
+            if selected_text:
+                selected_text = selected_text.replace('\u2029', '\n').replace('\u2028', '\n')
+                selected_html = html.escape(selected_text).replace('\n', '<br />')
+                bullet = bullet.replace('...', selected_html)
+
+        if smart_space:
+            if tc.positionInBlock() != 0 and self.previous_character not in string.whitespace:
+                tc.insertText(' ')
+
+            next_char = self.next_character
+            if not len(next_char) or next_char not in string.whitespace:
+                bullet = f'{bullet} '
+
+        tc.insertHtml(bullet)
+        tc.endEditBlock()
+        return True
+
     def insertNote(self):
         """
         Inserts a warning/note symbol and text at the current cursor position.
+
+        Args:
+            None.
         """
         c = self.textCursor()
         warning_format = '\u26A0 %s \u26A0️'
@@ -373,8 +566,15 @@ class Typer(QTextEdit):
     def applyAlignment(self, alignment: Qt.AlignmentFlag):
         """
         Applies paragraph alignment to the current selection.
+
+        Args:
+            alignment (Qt.AlignmentFlag): Desired alignment for selected blocks.
         """
         def _apply(block: QTextBlock):
+            """
+            Args:
+                block (QTextBlock): The block being updated.
+            """
             tc = self.textCursor()
             tc.setPosition(block.position(), tc.MoveMode.MoveAnchor)
             bf = tc.blockFormat()
@@ -386,6 +586,9 @@ class Typer(QTextEdit):
     def applyListStyle(self, list_style: QTextListFormat.Style):
         """
         Applies a list style (bullet, numbered) to the current selection.
+
+        Args:
+            list_style: QTextListFormat.Style: list style: QTextListFormat.Style.
         """
         tc = self.textCursor()
         b1, b2 = tc.selectionStart(), tc.selectionEnd()
@@ -417,6 +620,9 @@ class Typer(QTextEdit):
     def clearFormatting(self):
         """
         Resets character and block formatting to defaults for the selection.
+
+        Clears custom formatting on the selected blocks and restores the editor's
+        default block and character formats.
         """
         tc = self.textCursor()
         if not tc.hasSelection():
@@ -425,6 +631,10 @@ class Typer(QTextEdit):
         tc.setCharFormat(self.default_textFormat)
 
         def _reset_block(block: QTextBlock):
+            """
+            Args:
+                block (QTextBlock): The block to reset to default formatting.
+            """
             _tc = self.textCursor()
             _tc.setPosition(block.position(), _tc.MoveMode.MoveAnchor)
             _tc.setBlockFormat(self.default_blockFormat)
@@ -638,6 +848,9 @@ class Typer(QTextEdit):
     def insertBookReference(self, obj: S.LocalSettings.BookMap.Kitab | S.LocalSettings.BookMap.Bab | S.LocalSettings.BookMap.Hadith):
         """
         Inserts a hidden reference tag for a source object.
+
+        Args:
+            obj: S.LocalSettings.BookMap.Kitab | S.LocalSettings.BookMap.Bab | S.LocalSettings.BookMap.Hadith: obj: S.LocalSettings.BookMap.Kitab | S.LocalSettings.BookMap.Bab | S.LocalSettings.BookMap.Hadith.
         """
 
         if isinstance(obj, S.LocalSettings.BookMap.Kitab):
@@ -670,7 +883,7 @@ class Typer(QTextEdit):
         }
 
         # if we quote through " we automatically make the text italic and uppercase the first char
-        # TODO: implement in user settings
+        # TODO: implement in config.yaml file, and settings dialog
         if quote == '"':
 
             # we try to uppercase the first char after the ending of an HTML tag, it'll return 1 to the var "n"
@@ -690,6 +903,9 @@ class Typer(QTextEdit):
     def displayPrediction(self):
         """
         Calculates and displays an auto-complete prediction based on the current context.
+
+        Args:
+            None.
         """
         tc = self.textCursor()
         tc.select(tc.SelectionType.WordUnderCursor)
@@ -746,6 +962,9 @@ class Typer(QTextEdit):
     def cursorPositionChange(self):
         """
         Signal handler for cursor position changes. Emits blockSelectionChanged if the block changes.
+
+        Args:
+            None.
         """
         blockNumber = self.document().findBlock(self.textCursor().position()).blockNumber()
 
@@ -791,11 +1010,20 @@ class Typer(QTextEdit):
     def correctWord(action: QAction):
         """
         Applies a spelling correction selected from the context menu.
+
+        Args:
+            action: QAction: action: QAction.
         """
         tc, word = action.data()
         tc.insertHtml(word)
 
     def applyDefaultDocument(self, doc: QTextDocument):
+        """
+        Applies default editor font and indentation settings to a document.
+
+        Args:
+            doc (QTextDocument): The document to configure.
+        """
         doc.setDefaultFont(self.default_font)
         doc.setIndentWidth(10)
         doc.setDefaultTextOption(QTextOption(Qt.AlignmentFlag.AlignLeft))
@@ -830,6 +1058,12 @@ class Typer(QTextEdit):
     # AUDIO MAP
 
     def enableAudioMap(self):
+        """
+        Enables and wires up the audio map overlay.
+
+        Shows the overlay and connects document/scroll signals to keep the
+        audio mapping in sync with the editor content.
+        """
         if not S.LOCAL.audio_map:
             return
 
@@ -842,6 +1076,9 @@ class Typer(QTextEdit):
         self.solveAudioMap()
 
     def disableAudioMap(self):
+        """
+        Disables the audio map overlay and detaches related signals.
+        """
         if not S.LOCAL.audio_map:
             return
 
@@ -857,6 +1094,9 @@ class Typer(QTextEdit):
             pass
 
     def graphAudioMap(self):
+        """
+        Builds the visual mapping for audio markers in the current document.
+        """
         if not S.LOCAL.audio_map:
             return
 
@@ -866,6 +1106,9 @@ class Typer(QTextEdit):
             S.POOL.start(Audio.graphBlockMap(self.document(), self.W_audioMap.setMap), uniq='graph')
 
     def solveAudioMap(self):
+        """
+        Resolves audio mapping offsets for playback alignment.
+        """
         if S.LOCAL.audio_map and len(self.W_audioMap.map):
             S.POOL.start(Audio.solveAudioMapping(self.toHtml(), self.W_audioMap.addSolver), uniq='solve')
 
@@ -874,6 +1117,11 @@ class Typer(QTextEdit):
     def openConjugate(self, cursor: QTextCursor, word: str, state: bool):
         """
         Opens the conjugation dialog for a specific verb.
+
+        Args:
+            cursor: QTextCursor: cursor: QTextCursor.
+            word: str: word: str.
+            state: bool: state: bool.
         """
         # display the dialog
         self.D_conjugate.load(cursor, word)
@@ -882,6 +1130,11 @@ class Typer(QTextEdit):
     def buildSynMenu(self, word: str, cursor: QTextCursor, menu: QMenu):
         """
         Populates a menu with synonyms for the given word.
+
+        Args:
+            word: str: word: str.
+            cursor: QTextCursor: cursor: QTextCursor.
+            menu: QMenu: menu: QMenu.
         """
         def synonym(w: str) -> set:
             """
@@ -889,6 +1142,12 @@ class Typer(QTextEdit):
             TODO: maybe that's redundant ? compare
             :param w: the word
             :return: a set of the synonyms
+
+            Args:
+                w: str: w: str.
+
+            Returns:
+                The result value.
             """
             s = set()
             # 'synonyme' field search all synonyms for the word
@@ -934,6 +1193,11 @@ class Typer(QTextEdit):
     def buildSpellMenu(self, text: str, cursor: QTextCursor, menu: QMenu):
         """
         Populates a menu with spelling suggestions for the given text.
+
+        Args:
+            text: str: text: str.
+            cursor: QTextCursor: cursor: QTextCursor.
+            menu: QMenu: menu: QMenu.
         """
 
         # looking for corrections
@@ -948,6 +1212,11 @@ class Typer(QTextEdit):
     def insertItemsToMenu(self, terms: set | list, cursor: QTextCursor, menu: QMenu):
         """
         Helper to add a list of terms as actions to a menu.
+
+        Args:
+            terms: set | list: terms: set | list.
+            cursor: QTextCursor: cursor: QTextCursor.
+            menu: QMenu: menu: QMenu.
         """
         # looping through items
         for solution in terms:
@@ -960,6 +1229,10 @@ class Typer(QTextEdit):
     def upvoteGrammar(self, s: S.GLOBAL.CORPUS.Solution, text:str):
         """
         Submits feedback for grammar analysis.
+
+        Args:
+            s: S.GLOBAL.CORPUS.Solution: s: S.GLOBAL.CORPUS.Solution.
+            text:str: text:str.
         """
         x1 = s.x1 if isinstance(s.x1, S.GLOBAL.CORPUS.Solution) else S.GLOBAL.CORPUS.Solution(role=s.x1)
         x2 = s.x2 if isinstance(s.x2, S.GLOBAL.CORPUS.Solution) else S.GLOBAL.CORPUS.Solution(role=s.x2)
@@ -992,6 +1265,12 @@ class Typer(QTextEdit):
     def mousePressEvent(self, e: QMouseEvent) -> None:
         """
         Handles mouse press. Checks for hyperlinks and Alt-click for quick spell check.
+
+        Args:
+            e: QMouseEvent: e: QMouseEvent.
+
+        Returns:
+            The result value.
         """
 
         modifiers = QApplication.keyboardModifiers()
@@ -1020,6 +1299,9 @@ class Typer(QTextEdit):
     def mouseReleaseEvent(self, e: QMouseEvent):
         """
         Handles mouse release to trigger hyperlink navigation.
+
+        Args:
+            e: QMouseEvent: e: QMouseEvent.
         """
         if self.anchor:
             QDesktopServices.openUrl(QUrl(self.anchor))
@@ -1040,6 +1322,12 @@ class Typer(QTextEdit):
         - Formatting shortcuts.
         - Quote wrapping.
         - Fast typing correction.
+
+        Args:
+            e: QKeyEvent: e: QKeyEvent.
+
+        Returns:
+            The result value.
         """
         tc: QTextCursor
 
@@ -1225,13 +1513,6 @@ class Typer(QTextEdit):
                 tc.select(tc.SelectionType.BlockUnderCursor)
                 indent = tc.blockFormat().indent()
 
-                # # first we make sure our block doesn't contains spelling errors
-                # if tc.block().userData().state != G.State_Correction:
-                #     # and imports all word to our frequency list
-                #     # we split the paragraph in phrase, so the previous word suggestion will be coherent
-                #     S.LOCAL.DICT.digest(tc.selectedText().replace("\u2029", ""))
-                # S.GLOBAL.PREDIKT.digest(tc.selectedText().replace("\u2029", ""))
-
                 # forward to superclass
                 tc = self.textCursor()
                 block = tc.blockFormat()
@@ -1261,7 +1542,19 @@ class Typer(QTextEdit):
             if T.TEXT.is_audio_tag(next_character):
                 super().keyPressEvent(e)
 
-        # handling some special shortcuts
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            mod_value = modifiers.value if hasattr(modifiers, 'value') else int(modifiers)
+            key_value = key.value if hasattr(key, 'value') else int(key)
+            special = self._special_styles_cached().get((mod_value, key_value))
+            
+            if special:
+                if special['action'] == 'insert_html':
+                    self._insert_special_html(special.get('html', ''), special.get('smart_space', False))
+                    return
+
+                self.applyStyle(special.get('check'), special.get('apply'), special.get('color'))
+                return
+
         if (modifiers & Qt.KeyboardModifier.ControlModifier) and (modifiers & Qt.KeyboardModifier.ShiftModifier):
             #
             # # to copy the HTML code of the selection
@@ -1335,10 +1628,7 @@ class Typer(QTextEdit):
                 return
 
             # if we call some of the existing shortcuts... forward to parent
-            # TODO: dynamically load the existing shortcuts
-            elif key in (Qt.Key.Key_H, Qt.Key.Key_V, Qt.Key.Key_R,
-                         Qt.Key.Key_F, Qt.Key.Key_C, Qt.Key.Key_G,
-                         Qt.Key.Key_A, Qt.Key.Key_E, Qt.Key.Key_S):
+            elif key in self._alt_shortcut_keys_cached():
                 super(self._win.__class__, self._win).keyPressEvent(e)
 
             else:
@@ -1350,46 +1640,9 @@ class Typer(QTextEdit):
         elif modifiers == Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_G, Qt.Key.Key_S):
             super(self._win.__class__, self._win).keyPressEvent(e)
 
-        # some style to apply
-        # TODO: need to be stored in external library / user defined
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_B:
-            self.applyStyle(lambda x: x.bold(), lambda y: y.setBold)    # bold
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_Q:
-            self.applyStyle(lambda x: x.bold(), lambda y: y.setBold, QColor(22, 155, 76))
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_W:
-            self.applyStyle(lambda x: x.bold(), lambda y: y.setBold, QColor(38, 125, 255))
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_D:
-            self.applyStyle(None, None, QColor(68, 156, 205))
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_I:
-            self.applyStyle(lambda x: x.italic(), lambda y: y.setItalic)    # italic
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_U:
-            self.applyStyle(lambda x: x.underline(), lambda y: y.setUnderline)  # underline
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_H:
-            # inserts a custom bullet (for Quran tafsir purpose, ayat separator)
-            tc = self.textCursor()
-            tc.beginEditBlock()
-            bullet = '<span style="color:#9622d3;">\u06de</span>'
-
-            # we first determine if we need extra spaces or no
-            if self.textCursor().positionInBlock() != 0 and previous_character not in string.whitespace:
-                tc.insertText(' ')
-
-            next_char = self.next_character
-            if not len(next_char) or next_char not in string.whitespace:
-                bullet = f'{bullet} '
-
-            tc.insertHtml(bullet)
-            tc.endEditBlock()
-            return
-
-        elif modifiers == Qt.KeyboardModifier.ControlModifier and key in (Qt.Key.Key_Equal, Qt.Key.Key_Minus):
-            self.zoom(1 if current_text == '=' else -1)
+        elif modifiers == Qt.KeyboardModifier.ControlModifier:
+            if key in (Qt.Key.Key_Equal, Qt.Key.Key_Minus):
+                self.zoom(1 if current_text == '=' else -1)
 
         # forwarding to parent to jump through pages
         elif key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
@@ -1436,6 +1689,9 @@ class Typer(QTextEdit):
     def canInsertFromMimeData(self, source):
         """
         Checks if the clipboard data contains an image or valid text.
+
+        Args:
+            source: source.
         """
         # overrides if the source is an image
         if source.hasImage():
@@ -1448,6 +1704,12 @@ class Typer(QTextEdit):
     def insertFromMimeData(self, source: QMimeData) -> None:
         """
         Handles pasting of data. Converts images to base64 HTML tags.
+
+        Args:
+            source: QMimeData: source: QMimeData.
+
+        Returns:
+            The result value.
         """
         if source.hasImage():
             # special behavior if we have an image
@@ -1474,6 +1736,9 @@ class Typer(QTextEdit):
 
         Adds options for copy formats, date/time insertion, audio management,
         spell checking, synonyms, and grammar analysis.
+
+        Args:
+            e: QContextMenuEvent: e: QContextMenuEvent.
         """
         # getting the current global pos of the cursor
         global_pos = self.mapToGlobal(e.pos())
@@ -1490,20 +1755,20 @@ class Typer(QTextEdit):
         # removing Copy standard action
         M_main.removeAction(M_main.actions()[4])
 
-        M_copy = QMenu(f'Copy...', M_main)
+        M_copy = QMenu(G.tr('editor.context.copy_menu'), M_main)
         M_main.insertMenu(M_main.actions()[4], M_copy)
 
-        A_copy = QAction('as Plain Text\tCtrl+C', M_copy)
+        A_copy = QAction(G.tr('editor.context.copy_plain'), M_copy)
         A_copy.setShortcut('Ctrl+C')
         A_copy.setIcon(G.icon('Empty-Clipboard--Streamline-Core'))
         A_copy.triggered.connect(partial(self.copyAs, 'plain'))
 
-        A_htmlCopy = QAction('as Html\tCtrl+Shift+C', M_copy)
+        A_htmlCopy = QAction(G.tr('editor.context.copy_html'), M_copy)
         A_htmlCopy.setShortcut('Ctrl+Shift+C')
         A_htmlCopy.setIcon(G.icon('File-Code-1--Streamline-Core'))
         A_htmlCopy.triggered.connect(partial(self.copyAs, 'html'))
 
-        A_cleanHtmlCopy = QAction('as clean Html\tCtrl+Alt+Shift+C', M_copy)
+        A_cleanHtmlCopy = QAction(G.tr('editor.context.copy_clean_html'), M_copy)
         A_cleanHtmlCopy.setShortcut('Ctrl+Alt+Shift+C')
         A_cleanHtmlCopy.setIcon(G.icon('File-Add-Alternate--Streamline-Core'))
         A_cleanHtmlCopy.triggered.connect(partial(self.copyAs, 'clean'))
@@ -1518,7 +1783,7 @@ class Typer(QTextEdit):
 
         M_main.insertSeparator(M_main.actions()[0])
 
-        A_addSeparator = QAction('Add translation separator', M_main)
+        A_addSeparator = QAction(G.tr('editor.context.add_translation_separator'), M_main)
         A_addSeparator.triggered.connect(lambda: self.insertHtml('<hr />'))
         M_main.insertAction(M_main.actions()[0], A_addSeparator)
 
@@ -1544,7 +1809,7 @@ class Typer(QTextEdit):
             block_audio = self.W_audioMap.getSolver(block.blockNumber())
             if block_audio > -1:
                 paragraph_realtime = T.HTML.paragraphTime(html_block)
-                A_openAudioAtTime = QAction(f"Open audio at time", M_main)
+                A_openAudioAtTime = QAction(G.tr('editor.context.open_audio_at_time'), M_main)
                 A_openAudioAtTime.setIcon(G.icon('Voice-Scan-2--Streamline-Core'))
 
                 A_openAudioAtTime.triggered.connect(partial(S.GLOBAL.AUDIOMAP.play, block_audio, paragraph_realtime))
@@ -1554,10 +1819,17 @@ class Typer(QTextEdit):
             paragraph_realtime = T.HTML.paragraphTime(html_block)
             paragraph_time = strftime('%Y-%m-%d %H:%M:%S', localtime(paragraph_realtime))
 
-            A_editDateTime = QAction('Edit datetime anchor', M_main)
+            A_editDateTime = QAction(G.tr('editor.context.edit_datetime_anchor'), M_main)
             A_editDateTime.setIcon(G.icon('Calendar-Edit--Streamline-Core'))
 
             def edit_paragraph_time():
+                """
+                Edit the paragraph's timestamp anchor and reflow mappings.
+
+                Opens a datetime picker initialized to the existing timestamp,
+                updates the HTML marker, restores cursor position, and refreshes
+                audio mapping overlays.
+                """
                 epoch, ok = DateTimePickerDialog.getDateTime(t=paragraph_realtime)
                 if ok:
                     previous_pos = self.textCursor().position()
@@ -1575,13 +1847,22 @@ class Typer(QTextEdit):
 
             A_editDateTime.triggered.connect(edit_paragraph_time)
             M_main.insertAction(M_main.actions()[0], A_editDateTime)
-            M_main.insertSection(M_main.actions()[0], f"Datetime : {paragraph_time}")
+            M_main.insertSection(
+                M_main.actions()[0],
+                G.tr('editor.context.datetime_section', datetime=paragraph_time)
+            )
 
         else:
-            A_setDateTime = QAction('Set datetime anchor', M_main)
+            A_setDateTime = QAction(G.tr('editor.context.set_datetime_anchor'), M_main)
             A_setDateTime.setIcon(G.icon('Calendar-Add--Streamline-Core'))
 
             def edit_paragraph_time():
+                """
+                Insert a datetime anchor into the current paragraph.
+
+                Uses the datetime picker and writes a paragraph time marker,
+                then refreshes audio mapping overlays.
+                """
                 epoch, ok = DateTimePickerDialog.getDateTime()
                 if ok:
                     T.HTML.insertParagraphTime(self.textCursor(), t=int(epoch))
@@ -1600,15 +1881,15 @@ class Typer(QTextEdit):
 
             def removeAudio(path: str, cursor_pos: QPoint):
                 """
-                remove the current audio file
-                :param path: the filename
-                :param cursor_pos: the cursor position where the popup has been submitted
+                Args:
+                    path (str): The audio file path to delete.
+                    cursor_pos (QPoint): Context-menu click position for cursor lookup.
                 """
                 # require confirmation to delete
                 dialog = QMessageBox.question(
                     None,
-                    f"{G.__app__} - Remove audio file",
-                    f"<b>Remove audio file</b> in record folder also ?\n<i>{path}</i>",
+                    G.tr('editor.context.remove_audio_title', app=G.__app__),
+                    G.tr('editor.context.remove_audio_body', path=path),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
                 )
 
@@ -1620,8 +1901,8 @@ class Typer(QTextEdit):
                         G.exception(exp)
                         QMessageBox.critical(
                             None,
-                            f"{G.__app__} - Failed to remove file",
-                            f"Can't remove file, still opened ?\n<i>{path}</i>",
+                            G.tr('editor.context.remove_audio_failed_title', app=G.__app__),
+                            G.tr('editor.context.remove_audio_failed_body', path=path),
                             QMessageBox.StandardButton.Ok
                         )
 
@@ -1634,7 +1915,7 @@ class Typer(QTextEdit):
             M_main.insertSeparator(M_main.actions()[0])
 
             # adding the remove audio menu
-            A_removeAudio = QAction('Remove audio', M_main)
+            A_removeAudio = QAction(G.tr('editor.context.remove_audio'), M_main)
             A_removeAudio.setIcon(G.icon('Voice-Mail-Off--Streamline-Core'))
 
             A_removeAudio.triggered.connect(partial(removeAudio, audio_path, pos))
@@ -1646,12 +1927,12 @@ class Typer(QTextEdit):
             else:
                 real_time = S.GLOBAL.audio_record_epoch + int(audio_file)
             time_str = strftime('%Y-%m-%d %H:%M:%S', localtime(real_time))
-            A_openAudio = QAction(f'Open audio ({time_str})', M_main)
+            A_openAudio = QAction(G.tr('editor.context.open_audio', time=time_str), M_main)
             A_openAudio.setIcon(G.icon('Voice-Mail--Streamline-Core'))
 
             A_openAudio.triggered.connect(lambda: os.startfile(audio_path))
             M_main.insertAction(M_main.actions()[0], A_openAudio)
-            M_main.insertSection(M_main.actions()[0], 'Audio Record')
+            M_main.insertSection(M_main.actions()[0], G.tr('editor.context.audio_record_section'))
 
         checked = T.SPELL.word_check(text)
 
@@ -1662,12 +1943,12 @@ class Typer(QTextEdit):
         user_data = block.userData()
         if user_data and user_data.state == G.State_Correction and not checked:
             # we add suggestions for the given word
-            M_suggestions = QMenu(f'Suggestions for "{text}"', M_main)
+            M_suggestions = QMenu(G.tr('editor.context.suggestions_for', text=text), M_main)
             M_suggestions.setIcon(G.icon('Hand-Held--Streamline-Core'))
             cnt = self.buildSpellMenu(text, tc, M_suggestions)
 
             # add the word to the dictionary if it's not (flagged as incorrect means its not in the dictionary
-            A_addWord = QAction(f'Add "{text}" to dictionary', M_main)
+            A_addWord = QAction(G.tr('editor.context.add_to_dictionary', text=text), M_main)
             A_addWord.setIcon(G.icon('Folder-Add--Streamline-Core'))
             A_addWord.setData(text)
             M_main.insertAction(M_main.actions()[0], A_addWord)
@@ -1691,7 +1972,7 @@ class Typer(QTextEdit):
                 original_tc = self.cursorForPosition(pos)
                 original_tc.select(QTextCursor.SelectionType.WordUnderCursor)
 
-                M_grammar = QMenu(f'Grammar for "{text}"', M_main)
+                M_grammar = QMenu(G.tr('editor.context.grammar_for', text=text), M_main)
                 M_grammar.setIcon(G.icon('Discount-Percent-Badge--Streamline-Core'))
 
                 if len(solutions['lemma']):
@@ -1718,7 +1999,7 @@ class Typer(QTextEdit):
                         M_grammar
                     )
 
-                A_upvote_grammar = QAction('Upvote grammar')
+                A_upvote_grammar = QAction(G.tr('editor.context.upvote_grammar'))
                 A_upvote_grammar.setIcon(G.icon('Waving-Hand--Streamline-Core'))
                 A_upvote_grammar.triggered.connect(partial(
                     self.upvoteGrammar,
@@ -1731,7 +2012,7 @@ class Typer(QTextEdit):
 
         if checked:
             # adding synonyms suggestions
-            M_synonyms = QMenu(f'Synonyms for "{text}"', M_main)
+            M_synonyms = QMenu(G.tr('editor.context.synonyms_for', text=text), M_main)
             M_synonyms.setIcon(G.icon('Text-Square--Streamline-Core'))
             cnt = self.buildSynMenu(text, tc, M_synonyms)
 
@@ -1746,13 +2027,13 @@ class Typer(QTextEdit):
 
             # if selection is a verb, display the menu...
             if is_verb:
-                A_conjugate = QAction('Conjugate...', M_main)
+                A_conjugate = QAction(G.tr('editor.context.conjugate'), M_main)
                 A_conjugate.setIcon(G.icon('Manual-Book--Streamline-Core'))
                 A_conjugate.triggered.connect(partial(self.openConjugate, tc, is_verb[0]))
                 M_main.insertAction(M_main.actions()[0], A_conjugate)
 
         # adding a section "Edit" for suggestion, dictionary ops
-        M_main.insertSection(M_main.actions()[0], 'Lang')
+        M_main.insertSection(M_main.actions()[0], G.tr('editor.context.lang_section'))
 
         # displaying the final popup menu
         M_main.exec(global_pos)
@@ -1760,6 +2041,9 @@ class Typer(QTextEdit):
     def clear(self):
         """
         Clears the editor content and resets formatting.
+
+        Args:
+            None.
         """
         super().clear()
         self.textCursor().setBlockFormat(self.default_blockFormat)
@@ -1767,6 +2051,12 @@ class Typer(QTextEdit):
     def resizeEvent(self, a0: QResizeEvent) -> None:
         """
         Handles resize events to update the audio map.
+
+        Args:
+            a0: QResizeEvent: a0: QResizeEvent.
+
+        Returns:
+            The result value.
         """
         self.W_audioMap.resize(5, a0.size().height())
         super().resizeEvent(a0)
@@ -1776,6 +2066,12 @@ class Typer(QTextEdit):
     def wheelEvent(self, e: QWheelEvent) -> None:
         """
         Handles mouse wheel events for zooming (Ctrl+Wheel).
+
+        Args:
+            e: QWheelEvent: e: QWheelEvent.
+
+        Returns:
+            The result value.
         """
         if e.modifiers() == Qt.KeyboardModifier.ControlModifier:
             self.zoom(1 if e.angleDelta().y() > 0 else -1)
@@ -1786,12 +2082,18 @@ class Typer(QTextEdit):
     def zoom(self, direction=1):
         """
         Adjusts the font size.
+
+        Args:
+            direction: direction.
         """
         self.zoom_to(G.__font_size__ + direction)
 
     def zoom_to(self, font_size: int):
         """
         Sets the editor font size to a specific value and refreshes the view.
+
+        Args:
+            font_size: int: font size: int.
         """
         temp_page = S.LOCAL.BOOK.Page(
             T.Regex.complete_page_filter(self.toHtml()),
@@ -1815,7 +2117,10 @@ class Typer(QTextEdit):
 
 class TyperHighlighter(QSyntaxHighlighter):
     """
-    A simple Highlighter
+    Syntax highlighter for Typer editor content.
+
+    Applies spelling and grammar highlights, reference markers, and audio
+    markers to the document as the user types.
     """
     typer: Typer
 
@@ -1838,12 +2143,22 @@ class TyperHighlighter(QSyntaxHighlighter):
     grammar_format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
 
     def __init__(self, parent=None, *args):
+        """
+        Create a highlighter bound to the editor and document.
+
+        Args:
+            parent (Typer): The owning editor widget.
+            args: Additional arguments forwarded to QSyntaxHighlighter.
+        """
         self.typer = parent
         super(TyperHighlighter, self).__init__(*args)
 
     def highlightBlock(self, text):
         """
-        Overridden QSyntaxHighlighter method to apply the highlight
+        Apply spelling, grammar, and marker highlights to a block.
+
+        Args:
+            text (str): The block text to analyze and highlight.
         """
         if not T.SPELL.loaded or not len(text):
             return
@@ -1905,6 +2220,12 @@ class TyperHighlighter(QSyntaxHighlighter):
 
 class TyperAudioMap(QWidget):
     def __init__(self, parent: QTextEdit = None):
+        """
+        Initialize the audio map overlay widget.
+
+        Args:
+            parent (QTextEdit): The editor this overlay is attached to.
+        """
         super().__init__(parent)
         self.page = ''
         self._map = {}
@@ -1913,22 +2234,47 @@ class TyperAudioMap(QWidget):
 
     @property
     def map(self):
+        """
+        Returns the current audio block map.
+
+        Returns:
+            dict: Mapping of block IDs to audio timing/length data.
+        """
         return self._map
 
     @map.setter
     def map(self, val):
+        """
+        Args:
+            val (dict): New mapping of block IDs to audio timing/length data.
+        """
         self._map = val
 
     def setMap(self, map: dict):
+        """
+        Args:
+            map (dict): Mapping of block IDs to audio timing/length data.
+        """
         self.map = map
         self.update()
 
     def addSolver(self, solver: dict):
+        """
+        Args:
+            solver (dict): Mapping of solved audio offsets per block.
+        """
         self.solved.clear()
         self.solved.update(solver)
         self.update()
 
     def getSolver(self, block_id: int):
+        """
+        Args:
+            block_id (int): The block index to resolve.
+
+        Returns:
+            int: The solved audio offset, or -2 if missing.
+        """
         try:
             return self.solved[block_id]
 
@@ -1936,10 +2282,19 @@ class TyperAudioMap(QWidget):
             return -2
 
     def update(self) -> None:
+        """
+        Sync overlay position with editor scroll and repaint.
+        """
         self.scrollX = self.parent().verticalScrollBar().value()
         super().update()
 
     def paintEvent(self, event):
+        """
+        Paint the audio map overlay for visible blocks.
+
+        Args:
+            event (QPaintEvent): Paint event data.
+        """
         qp = QPainter(self)
         qp.setPen(Qt.PenStyle.NoPen)
         qp.translate(0, -self.scrollX)

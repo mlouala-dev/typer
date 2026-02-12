@@ -11,6 +11,12 @@ strings:
   shortcut.ref: 'Charger une référence...'
   shortcut.tahsin: 'Ouvrir Tahsin'
   shortcut.refresh_tahsin: 'Rafraîchir Tahsin'
+  shortcut.undo: 'Annuler'
+  shortcut.redo: 'Rétablir'
+  shortcut.cut: 'Couper'
+  shortcut.copy: 'Copier'
+  shortcut.paste: 'Coller'
+  shortcut.select_all: 'Tout sélectionner'
   shortcut.find: 'Rechercher...'
   shortcut.navigator: 'Ouvrir le navigateur...'
   shortcut.listen: "Démarrer l'écoute..."
@@ -26,26 +32,26 @@ strings:
   shortcut.book_search: 'Rechercher dans la source...'
   shortcut.book_jumper: 'Insérer / Aller à la source'
   shortcut.hadith_search: 'Rechercher dans la base de hadith...'
-  shortcut.bold: 'gras'
-  shortcut.italic: 'italique'
-  shortcut.underline: 'souligné'
-  shortcut.strike: 'barré'
-  shortcut.clear_format: 'effacer la mise en forme'
-  shortcut.h1: 'h1'
-  shortcut.h2: 'h2'
-  shortcut.h3: 'h3'
-  shortcut.h4: 'h4'
-  shortcut.aleft: 'gauche'
-  shortcut.acenter: 'centrer'
-  shortcut.aright: 'droite'
-  shortcut.ajustify: 'justifier'
-  shortcut.indent: 'augmenter le retrait'
-  shortcut.outdent: 'réduire le retrait'
-  shortcut.list_bullet: 'liste à puces'
-  shortcut.list_number: 'liste numérotée'
-  shortcut.zoom_in: 'zoom avant'
-  shortcut.zoom_out: 'zoom arrière'
-  shortcut.zoom_reset: 'réinitialiser le zoom'
+  shortcut.bold: 'Gras'
+  shortcut.italic: 'Italique'
+  shortcut.underline: 'Souligné'
+  shortcut.strike: 'Barré'
+  shortcut.clear_format: 'Effacer la mise en forme'
+  shortcut.h1: 'H1'
+  shortcut.h2: 'H2'
+  shortcut.h3: 'H3'
+  shortcut.h4: 'H4'
+  shortcut.aleft: 'Gauche'
+  shortcut.acenter: 'Centrer'
+  shortcut.aright: 'Droite'
+  shortcut.ajustify: 'Justifier'
+  shortcut.indent: 'Augmenter le retrait'
+  shortcut.outdent: 'Réduire le retrait'
+  shortcut.list_bullet: 'Liste à puces'
+  shortcut.list_number: 'Liste numérotée'
+  shortcut.zoom_in: 'Zoom avant'
+  shortcut.zoom_out: 'Zoom arrière'
+  shortcut.zoom_reset: 'Réinitialiser le zoom'
   menu.project: 'Projet'
   menu.export: 'Exporter'
   menu.edit: 'Édition'
@@ -55,6 +61,7 @@ strings:
   menu.format_paragraph: 'Paragraphe'
   menu.format_list: 'Listes'
   menu.format_zoom: 'Zoom'
+  menu.special_styles: 'Styles spéciaux'
   menu.view: 'Affichage'
   menu.tools: 'Outils'
   menu.settings: 'Paramètres'
@@ -79,6 +86,7 @@ strings:
   settings.check_fast_typing: 'Activer la vérification de frappe rapide'
   settings.group_global: 'Paramètres globaux'
   settings.group_local: 'Paramètres locaux'
+  settings.group_shortcuts: 'Raccourcis'
   settings.group_tahsin: 'Param?tres Tahsin'
   settings.tahsin_general: 'G?n?ral'
   settings.tahsin_llm: 'LLM'
@@ -154,3 +162,129 @@ strings:
   typer.error.cant_override_body: "<b>Impossible d'écraser le fichier</b> : \n{error}"
   typer.file.untitled: 'Sans titre'
   typer.file.untitled_lower: 'sans_titre'
+  dialogs.common.ok: 'OK'
+  dialogs.common.cancel: 'Annuler'
+  dialogs.common.quit: 'Quitter'
+  dialogs.common.browse: '...'
+  dialogs.hadith_insert.title: 'Insérer le hadith'
+  dialogs.hadith_insert.prompt: 'Insérer :'
+  dialogs.hadith_insert.number: 'Numéro du hadith'
+  dialogs.hadith_insert.text: 'Texte du hadith'
+  dialogs.hadith_insert.grade: 'Degré du hadith'
+  dialogs.gemini.title: 'Traitement Gemini'
+  dialogs.gemini.status_processing: 'Traitement en cours...'
+  dialogs.gemini.status_done: 'TerminÃ©'
+  dialogs.topics.find_add: 'Rechercher / Ajouter : '
+  dialogs.topics.header_topic: 'Sujet'
+  dialogs.topics.header_domain: 'Domaine'
+  dialogs.global_search.find_label: 'Rechercher : '
+  dialogs.global_search.replace_label: 'Remplacer : '
+  dialogs.global_search.date_search: 'Recherche par date'
+  dialogs.global_search.regex: 'Regexp'
+  dialogs.global_search.whole_word: 'Mot entier'
+  dialogs.global_search.case_sensitive: 'Sensible Ã  la casse'
+  dialogs.global_search.ignore_harakat: 'Ignorer les harakat'
+  dialogs.global_search.search_in_page: 'Rechercher dans la page'
+  dialogs.global_search.search_in_html: 'Rechercher dans le code HTML'
+  dialogs.global_search.header_text: 'Texte'
+  dialogs.global_search.header_page: 'Page'
+  dialogs.global_search.search: 'Rechercher'
+  dialogs.global_search.search_date: 'Rechercher par date'
+  dialogs.global_search.replace_button: 'Remplacer'
+  dialogs.global_search.no_replacement_text: 'Aucun texte de remplacement trouvÃ©'
+  dialogs.global_search.found_summary: '"{needle}" trouvÃ© {count} fois dans {pages} pages'
+  dialogs.global_search.replace_summary: '"{needle}" remplacÃ© par "{replacement}" {count} fois dans {pages} pages'
+  dialogs.settings.no_reference_title: 'Typer - Aucune rÃ©fÃ©rence'
+  dialogs.settings.no_reference_body: "Il n'y a <b>aucune rÃ©fÃ©rence</b> liÃ©e au projet en cours."
+  dialogs.settings.sample_rate_title: "FrÃ©quence d'Ã©chantillonnage trop Ã©levÃ©e"
+  dialogs.settings.sample_rate_body: "<b>La frÃ©quence {sample_rate} pour l'appareil '{device}' est trop Ã©levÃ©e</b>, retour Ã  16k..."
+  dialogs.settings.audio_record_path_title: "Chemin d'enregistrement audio"
+  settings.verbose_level.critical: 'critique'
+  settings.verbose_level.error: 'erreur'
+  settings.verbose_level.warning: 'avertissement'
+  settings.verbose_level.info: 'info'
+  settings.verbose_level.debug: 'dÃ©bogage'
+  settings.verbose_level.silent: 'silencieux'
+  dialogs.navigator.page_range: '[{start} ... {end}]'
+  dialogs.navigator.start: 'DÃ©but ({title})'
+  dialogs.navigator.end: 'Fin ({title})'
+  dialogs.navigator.go_to: 'Aller Ã  ({title})'
+  dialogs.navigator.single_page: '{page}'
+  dialogs.navigator.summary: '{pages} pages remplies, {blocks} blocs'
+  dialogs.exporter.high_quality: 'Export haute qualitÃ© : '
+  dialogs.exporter.show_page_numbers: 'Afficher les numÃ©ros de page dans le pied de page'
+  dialogs.exporter.open_when_done: "Ouvrir le fichier quand l'export est terminÃ©"
+  dialogs.exporter.export: 'Exporter'
+  dialogs.exporter.path_label: 'Chemin : '
+  dialogs.exporter.zoom_factor_label: 'Facteur de zoom : '
+  dialogs.exporter.header_label: 'En-tÃªte : '
+  dialogs.exporter.footer_label: 'Pied de page : '
+  dialogs.exporter.pick_pdf_title: "Choisir l'emplacement du PDF"
+  dialogs.exporter.page_selection_label: 'Pages'
+  dialogs.exporter.page_mode_all: 'Toutes les pages'
+  dialogs.exporter.page_mode_range: 'Plage'
+  dialogs.exporter.page_mode_list: 'Liste personnalisée'
+  dialogs.exporter.page_range_to: 'à'
+  dialogs.exporter.page_list_placeholder: 'PAGE;DEBUT:FIN;PAGE;PAGE'
+  dialogs.exporter.page_list_hint: 'Utilisez ";" comme séparateur et ":" pour définir des plages.'
+  dialogs.lexicon.by_root: 'Par racine'
+  dialogs.lexicon.go_to_root: 'Aller Ã  la racine'
+  dialogs.lexicon.search_label: 'Rechercher :'
+  dialogs.lexicon.sub_highlight: 'Sous-surlignage'
+  dialogs.lexicon.root_label: 'Racine : '
+  dialogs.lexicon.cant_find_root_title: 'Racine introuvable'
+  dialogs.lexicon.cant_find_root_body: "Le mot '{needle}' est introuvable, vÃ©rifiez les paramÃ¨tres de recherche ou souhaitez-vous effectuer une recherche approfondie ?"
+  dialogs.tahsin.title: 'Tahsin'
+  dialogs.tahsin.offline: 'Hors ligne, rÃ©essayez lorsque le serveur ({host}:{port}) est en ligne'
+  dialogs.tahsin.refresh: 'RafraÃ®chir'
+  dialogs.tahsin.show_conform: 'Afficher les textes conformes'
+  settings.group_special_styles: "Special styles"
+  settings.special_styles_help: "Configure custom style shortcuts with a name, shortcut, and parameters."
+  settings.special_styles_placeholder: "[{\"shortcut\":\"Ctrl+B\",\"action\":\"style\",\"toggle\":\"bold\"}]"
+  settings.special_styles_apply: "Apply"
+  settings.special_styles_add: "Ajouter"
+  settings.special_styles_name: "Nom"
+  settings.special_styles_shortcut: "Raccourci"
+  settings.special_styles_action: "Action"
+  settings.special_styles_toggle: "Style"
+  settings.special_styles_color: "Couleur"
+  settings.special_styles_html: "HTML"
+  settings.special_styles_smart_space: "Espace intelligent"
+  settings.special_styles_remove: "Supprimer"
+  settings.special_styles_action_style: "Style"
+  settings.special_styles_action_insert_html: "Insérer HTML"
+  settings.special_styles_toggle_bold: "Gras"
+  settings.special_styles_toggle_italic: "Italique"
+  settings.special_styles_toggle_underline: "Souligné"
+  settings.special_styles_name_placeholder: "Libellé"
+  settings.special_styles_color_placeholder: "#RRGGBB"
+  settings.special_styles_html_placeholder: "<span>...</span>"
+  dialogs.settings.special_styles_invalid_title: "Invalid Special Styles"
+  dialogs.settings.special_styles_invalid_body: "Provide a valid JSON array of style objects."
+  dialogs.settings.special_styles_conflict_title: "Shortcut Conflict"
+  dialogs.settings.special_styles_conflict_body: "These shortcuts are already in use:\n{details}\n\nResolve the conflicts and try again."
+  dialogs.settings.special_styles_conflict_special: "used by another special style"
+  dialogs.settings.special_styles_conflict_app: "used by app shortcut"
+  editor.context.copy_menu: "Copier..."
+  editor.context.copy_plain: "en texte brut\tCtrl+C"
+  editor.context.copy_html: "en Html\tCtrl+Shift+C"
+  editor.context.copy_clean_html: "en Html propre\tCtrl+Alt+Shift+C"
+  editor.context.add_translation_separator: "Ajouter un séparateur de traduction"
+  editor.context.open_audio_at_time: "Ouvrir l'audio au temps"
+  editor.context.edit_datetime_anchor: "Modifier l'ancre date/heure"
+  editor.context.datetime_section: "Date/heure : {datetime}"
+  editor.context.set_datetime_anchor: "Définir l'ancre date/heure"
+  editor.context.remove_audio_title: "{app} - Supprimer le fichier audio"
+  editor.context.remove_audio_body: "<b>Supprimer le fichier audio</b> dans le dossier d'enregistrement aussi ?\n<i>{path}</i>"
+  editor.context.remove_audio_failed_title: "{app} - Échec de suppression du fichier"
+  editor.context.remove_audio_failed_body: "Impossible de supprimer le fichier, encore ouvert ?\n<i>{path}</i>"
+  editor.context.remove_audio: "Supprimer l'audio"
+  editor.context.open_audio: "Ouvrir l'audio ({time})"
+  editor.context.audio_record_section: "Enregistrement audio"
+  editor.context.suggestions_for: "Suggestions pour \"{text}\""
+  editor.context.add_to_dictionary: "Ajouter \"{text}\" au dictionnaire"
+  editor.context.grammar_for: "Grammaire pour \"{text}\""
+  editor.context.upvote_grammar: "Approuver la grammaire"
+  editor.context.synonyms_for: "Synonymes pour \"{text}\""
+  editor.context.conjugate: "Conjuguer..."
+  editor.context.lang_section: "Langue"

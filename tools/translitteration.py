@@ -6,6 +6,8 @@ This module converts a simplified Latin transliteration scheme into Arabic
 script, including optional harakat (vowel marks) handling and a small word
 dictionary for alif maqsuur endings.
 """
+from typing import List
+
 from tools.G import appdata_path
 from tools.T import Arabic
 
@@ -126,7 +128,7 @@ finally:
     ar_dict = [a.replace("\n", "")[:-1] for a in ar_words]
 
 
-def explode_arabic(text: str) -> [Letter]:
+def explode_arabic(text: str) -> List[Letter]:
     """
     Tokenize a transliteration string into ``Letter`` objects.
 

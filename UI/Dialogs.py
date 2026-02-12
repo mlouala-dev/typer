@@ -10,6 +10,10 @@ configuration in `tools.G`, so most actions both update UI and mutate
 shared state or documents.
 """
 import copy
+import json
+import os
+import shutil
+import subprocess
 import re
 import html
 import sqlite3
@@ -46,7 +50,7 @@ class GeminiProgressDialog(QDialog):
 
         self.total = 0
 
-        self.setWindowTitle('Gemini Processing')
+        self.setWindowTitle(G.tr('dialogs.gemini.title'))
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setModal(True)
         self.setFixedWidth(520)
@@ -55,7 +59,7 @@ class GeminiProgressDialog(QDialog):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
-        self.statusLabel = QLabel('Processing...')
+        self.statusLabel = QLabel(G.tr('dialogs.gemini.status_processing'))
         self.statusLabel.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.blockLabel = QLabel('')
         self.blockLabel.setWordWrap(True)
@@ -64,10 +68,10 @@ class GeminiProgressDialog(QDialog):
         self.progress.setFixedHeight(16)
         self.progress.setTextVisible(True)
 
-        self.cancelButton = QPushButton('Cancel')
+        self.cancelButton = QPushButton(G.tr('dialogs.common.cancel'))
         self.cancelButton.clicked.connect(self._cancelClicked)
 
-        self.quitButton = QPushButton('Quit')
+        self.quitButton = QPushButton(G.tr('dialogs.common.quit'))
         self.quitButton.setEnabled(False)
         self.quitButton.clicked.connect(self.close)
 
@@ -94,7 +98,7 @@ class GeminiProgressDialog(QDialog):
         self.progress.setRange(0, max(1, self.total))
         self.progress.setValue(0)
         self.progress.setFormat(f'0/{self.total}')
-        self.statusLabel.setText('Processing...')
+        self.statusLabel.setText(G.tr('dialogs.gemini.status_processing'))
         self.blockLabel.setText('')
         self.cancelButton.setEnabled(True)
         self.quitButton.setEnabled(False)
@@ -121,7 +125,7 @@ class GeminiProgressDialog(QDialog):
         if self.total > 0:
             self.progress.setValue(self.progress.maximum())
             self.progress.setFormat(f'{self.total}/{self.total}')
-        self.statusLabel.setText('Done')
+        self.statusLabel.setText(G.tr('dialogs.gemini.status_done'))
         self.cancelButton.setEnabled(False)
         self.quitButton.setEnabled(True)
 
@@ -186,12 +190,12 @@ class TopicsDialog(QDialog):
         self.setFixedHeight(400)
         self.find_field = TopicsDialog.TopicFind(self)
         self.find_field.textChanged.connect(self.filterTopics)
-        main_layout.addLayout(LineLayout(self, 'Find / Add : ', self.find_field))
+        main_layout.addLayout(LineLayout(self, G.tr('dialogs.topics.find_add'), self.find_field))
 
         self.model = MultiLineModelItem(font=G.get_font(1.4))
         self.topic_list = ListWidget(self, models=[self.model])
         self.topic_list.setColumnCount(2)
-        self.topic_list.setHeaderLabels(['Topic', 'Domain'])
+        self.topic_list.setHeaderLabels([G.tr('dialogs.topics.header_topic'), G.tr('dialogs.topics.header_domain')])
         self.topic_list.itemDoubleClicked.connect(self.addTopic)
         self.topic_list.setColumnWidth(0, self.width() // 3 * 2 - 20)
         self.topic_list.setColumnWidth(1, self.width() // 3)
@@ -199,9 +203,9 @@ class TopicsDialog(QDialog):
         main_layout.addWidget(self.topic_list)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.ok = QPushButton('OK')
+        self.ok = QPushButton(G.tr('dialogs.common.ok'))
         self.ok.pressed.connect(self.validForm)
-        self.cancel = QPushButton('Cancel')
+        self.cancel = QPushButton(G.tr('dialogs.common.cancel'))
         self.cancel.pressed.connect(self.cancelForm)
         main_layout.addLayout(LineLayout(self, self.ok, self.cancel))
 
@@ -423,7 +427,7 @@ class GlobalSearch(QDialog):
 
         self.setLayout(widgets_layout)
         self.find_field = QLineEdit()
-        self.replace_check = QCheckBox("Replace : ")
+        self.replace_check = QCheckBox(G.tr('dialogs.global_search.replace_label'))
         self.replace_field = QLineEdit()
         self.replace_check.stateChanged.connect(self.replace_field.setEnabled)
         self.replace_field.setDisabled(True)
@@ -433,12 +437,12 @@ class GlobalSearch(QDialog):
         self.W_datetimePicker.setDateTime(QDateTime.currentDateTime())
         self.W_datetimePicker.setVisible(False)
         self.W_datetimePicker.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
-        self.date_check = QCheckBox('Date Search')
+        self.date_check = QCheckBox(G.tr('dialogs.global_search.date_search'))
         self.date_check.stateChanged.connect(self.switch_date_search)
 
         widgets_layout.addLayout(LineLayout(
             self,
-            'Find : ',
+            G.tr('dialogs.global_search.find_label'),
             self.find_field,
             self.replace_check,
             self.replace_field,
@@ -446,19 +450,19 @@ class GlobalSearch(QDialog):
             self.date_check
         ))
 
-        self.regex_check = QCheckBox("Regexp")
-        self.word_check = QCheckBox("Whole word")
-        self.case_check = QCheckBox("Case sensitive")
-        self.harakat_check = QCheckBox("Ignore harakat")
-        self.page_search_check = QCheckBox("Search in Page")
-        self.code_search_check = QCheckBox("Search in HTML Code")
+        self.regex_check = QCheckBox(G.tr('dialogs.global_search.regex'))
+        self.word_check = QCheckBox(G.tr('dialogs.global_search.whole_word'))
+        self.case_check = QCheckBox(G.tr('dialogs.global_search.case_sensitive'))
+        self.harakat_check = QCheckBox(G.tr('dialogs.global_search.ignore_harakat'))
+        self.page_search_check = QCheckBox(G.tr('dialogs.global_search.search_in_page'))
+        self.code_search_check = QCheckBox(G.tr('dialogs.global_search.search_in_html'))
 
         self.search_options_layout = LineLayout(self, self.regex_check, self.word_check, self.case_check,
                                                 self.harakat_check, self.page_search_check, self.code_search_check)
         widgets_layout.addLayout(self.search_options_layout)
 
         self.result_list = ListWidget(self)
-        self.result_list.setHeaderLabels(['Text', 'Page'])
+        self.result_list.setHeaderLabels([G.tr('dialogs.global_search.header_text'), G.tr('dialogs.global_search.header_page')])
         self.result_list.setColumnCount(2)
         self.result_list.setColumnWidth(0, self.width() - 100)
         self.result_list.setColumnWidth(1, 100)
@@ -469,9 +473,10 @@ class GlobalSearch(QDialog):
         self.result_label = QLabel()
         widgets_layout.addWidget(self.result_label)
 
-        self.search_button = QPushButton(G.icon('Search-Visual--Streamline-Core'), " Search")
+        self.search_button = QPushButton(G.icon('Search-Visual--Streamline-Core'),
+                                         f" {G.tr('dialogs.global_search.search')}")
         self.search_button.clicked.connect(self.search)
-        self.replace_button = QPushButton(G.icon('Scanner--Streamline-Core'), "Replace")
+        self.replace_button = QPushButton(G.icon('Scanner--Streamline-Core'), G.tr('dialogs.global_search.replace_button'))
         self.replace_button.clicked.connect(self.replace)
 
         widgets_layout.addLayout(LineLayout(self, self.search_button, self.replace_button))
@@ -741,7 +746,10 @@ class GlobalSearch(QDialog):
         self.replace_button.setDisabled(bool(state))
 
         self.W_datetimePicker.setVisible(bool(state))
-        self.search_button.setText(f'Search{" Date" if state else ""}')
+        if state:
+            self.search_button.setText(f" {G.tr('dialogs.global_search.search_date')}")
+        else:
+            self.search_button.setText(f" {G.tr('dialogs.global_search.search')}")
 
     def search_date(self, date: QDate) -> List[tuple]:
         """
@@ -853,7 +861,12 @@ class GlobalSearch(QDialog):
             pages.add(page)
 
         # Display a short summary of the search.
-        self.result_label.setText(f'"{self.find_field.text()}" found {len(results)} time in {len(pages)} pages')
+        self.result_label.setText(G.tr(
+            'dialogs.global_search.found_summary',
+            needle=self.find_field.text(),
+            count=len(results),
+            pages=len(pages)
+        ))
 
     def replace(self):
         """
@@ -865,7 +878,7 @@ class GlobalSearch(QDialog):
 
         # Guard against replace without enabling the checkbox.
         if not self.replace_check.isChecked():
-            self.result_label.setText("No replacement text found")
+            self.result_label.setText(G.tr('dialogs.global_search.no_replacement_text'))
             self.progress.setValue(0)
             return
 
@@ -888,7 +901,13 @@ class GlobalSearch(QDialog):
                 pages = len(pages)
 
             # Display a short summary of replacement results.
-            self.result_label.setText(f'"{needle}" replaced by "{replacement}" {changes} time in {pages} pages')
+            self.result_label.setText(G.tr(
+                'dialogs.global_search.replace_summary',
+                needle=needle,
+                replacement=replacement,
+                count=changes,
+                pages=pages
+            ))
 
             # Update editor content and book cache via signal.
             self.bookUpdated.emit(self._book, S.LOCAL.page)
@@ -1058,7 +1077,7 @@ class Settings(QDialog):
             G.tr('settings.audio_record_path'),
             self.L_global,
             QLabel(),
-            QPushButton('...')
+            QPushButton(G.tr('dialogs.common.browse'))
         )
         self.audio_record_path.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.audio_record_path_browse.setFixedWidth(35)
@@ -1092,7 +1111,14 @@ class Settings(QDialog):
             self.L_global,
             QComboBox()
         )
-        self.verbose_level.addItems(['critical', 'error', 'warning', 'info', 'debug', 'silent'])
+        self.verbose_level.addItems([
+            G.tr('settings.verbose_level.critical'),
+            G.tr('settings.verbose_level.error'),
+            G.tr('settings.verbose_level.warning'),
+            G.tr('settings.verbose_level.info'),
+            G.tr('settings.verbose_level.debug'),
+            G.tr('settings.verbose_level.silent')
+        ])
         self.verbose_level.setCurrentIndex(self.verbose_eq.index(G.__debug_level__))
         self.verbose_level.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'verbose_level'))
 
@@ -1224,6 +1250,71 @@ class Settings(QDialog):
         self.L_tahsin.addWidget(self.G_tahsin_llm)
         self.L_tahsin.addWidget(self.G_tahsin_ollama)
 
+        # SPECIAL STYLES SETTINGS
+        self.G_special_styles = QGroupBox(G.tr('settings.group_special_styles'))
+        self.L_special_styles = QVBoxLayout()
+        self.L_special_styles.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_special_styles.setSpacing(6)
+        self.L_special_styles.setContentsMargins(2, 2, 2, 2)
+        self.G_special_styles.setLayout(self.L_special_styles)
+
+        self.special_styles_help = QLabel(G.tr('settings.special_styles_help'))
+        self.special_styles_help.setWordWrap(True)
+        self.L_special_styles.addWidget(self.special_styles_help)
+
+        self.special_styles_header = QWidget()
+        self.L_special_styles_header = QHBoxLayout()
+        self.L_special_styles_header.setContentsMargins(0, 0, 0, 0)
+        self.L_special_styles_header.setSpacing(6)
+        self.special_styles_header.setLayout(self.L_special_styles_header)
+        self.special_styles_header_labels = {
+            'name': QLabel(G.tr('settings.special_styles_name')),
+            'shortcut': QLabel(G.tr('settings.special_styles_shortcut')),
+            'action': QLabel(G.tr('settings.special_styles_action')),
+            'toggle': QLabel(G.tr('settings.special_styles_toggle')),
+            'color': QLabel(G.tr('settings.special_styles_color')),
+            'html': QLabel(G.tr('settings.special_styles_html')),
+            'smart_space': QLabel(G.tr('settings.special_styles_smart_space')),
+            'remove': QLabel(''),
+        }
+        for key in ('name', 'shortcut', 'action', 'toggle', 'color', 'html', 'smart_space', 'remove'):
+            self.L_special_styles_header.addWidget(self.special_styles_header_labels[key])
+        self.L_special_styles.addWidget(self.special_styles_header)
+
+        self.special_styles_rows = []
+        self.special_styles_rows_widget = QWidget()
+        self.L_special_styles_rows = QVBoxLayout()
+        self.L_special_styles_rows.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_special_styles_rows.setSpacing(4)
+        self.L_special_styles_rows.setContentsMargins(0, 0, 0, 0)
+        self.special_styles_rows_widget.setLayout(self.L_special_styles_rows)
+        self.L_special_styles.addWidget(self.special_styles_rows_widget)
+
+        self.special_styles_add = QPushButton(G.tr('settings.special_styles_add'))
+        self.special_styles_add.clicked.connect(self.addSpecialStyleRow)
+        self.special_styles_apply = QPushButton(G.tr('settings.special_styles_apply'))
+        self.special_styles_apply.clicked.connect(self.updateSpecialStyles)
+        self.L_special_styles.addLayout(LineLayout(None, self.special_styles_add, self.special_styles_apply))
+
+        # SHORTCUTS SETTINGS
+        self.G_shortcuts = QGroupBox(G.tr('settings.group_shortcuts'))
+        self.L_shortcuts = QVBoxLayout()
+        self.L_shortcuts.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_shortcuts.setSpacing(4)
+        self.L_shortcuts.setContentsMargins(2, 2, 2, 2)
+        self.G_shortcuts.setLayout(self.L_shortcuts)
+
+        self.shortcut_labels = {}
+        self.shortcut_edits = {}
+        for name in G.SHORTCUT.keys():
+            label = QLabel(G.tr(f'shortcut.{name}'))
+            edit = QKeySequenceEdit()
+            edit.setClearButtonEnabled(True)
+            edit.keySequenceChanged.connect(partial(self.updateShortcutSetting, name))
+            self.L_shortcuts.addLayout(LineLayout(None, label, edit))
+            self.shortcut_labels[name] = label
+            self.shortcut_edits[name] = edit
+
         # LOCAL SETTINGS
         self.G_local = QGroupBox(G.tr('settings.group_local'))
         self.L_local = QVBoxLayout()
@@ -1240,6 +1331,8 @@ class Settings(QDialog):
         self.tabs = QTabWidget()
         self.tab_global = self.tabs.addTab(self.G_global, G.tr('settings.group_global'))
         self.tab_tahsin = self.tabs.addTab(self.G_tahsin, G.tr('settings.group_tahsin'))
+        self.tab_special_styles = self.tabs.addTab(self.G_special_styles, G.tr('settings.group_special_styles'))
+        self.tab_shortcuts = self.tabs.addTab(self.G_shortcuts, G.tr('settings.group_shortcuts'))
         self.tab_local = self.tabs.addTab(self.G_local, G.tr('settings.group_local'))
 
         L_main.addWidget(self.tabs)
@@ -1296,8 +1389,12 @@ class Settings(QDialog):
         """Apply the current translation strings to all labels."""
         self.G_global.setTitle(G.tr('settings.group_global'))
         self.G_local.setTitle(G.tr('settings.group_local'))
+        self.G_special_styles.setTitle(G.tr('settings.group_special_styles'))
+        self.G_shortcuts.setTitle(G.tr('settings.group_shortcuts'))
         self.tabs.setTabText(self.tab_global, G.tr('settings.group_global'))
         self.tabs.setTabText(self.tab_tahsin, G.tr('settings.group_tahsin'))
+        self.tabs.setTabText(self.tab_special_styles, G.tr('settings.group_special_styles'))
+        self.tabs.setTabText(self.tab_shortcuts, G.tr('settings.group_shortcuts'))
         self.tabs.setTabText(self.tab_local, G.tr('settings.group_local'))
 
         self.lang_label.setText(G.tr('settings.language'))
@@ -1340,6 +1437,236 @@ class Settings(QDialog):
         self.audio_map.setText(G.tr('settings.audio_map'))
         self.viewer_external_box.setText(G.tr('settings.viewer_external'))
         self.viewer_invert_box.setText(G.tr('settings.viewer_invert'))
+        self.special_styles_help.setText(G.tr('settings.special_styles_help'))
+        self.special_styles_apply.setText(G.tr('settings.special_styles_apply'))
+        self.special_styles_add.setText(G.tr('settings.special_styles_add'))
+        self.special_styles_header_labels['name'].setText(G.tr('settings.special_styles_name'))
+        self.special_styles_header_labels['shortcut'].setText(G.tr('settings.special_styles_shortcut'))
+        self.special_styles_header_labels['action'].setText(G.tr('settings.special_styles_action'))
+        self.special_styles_header_labels['toggle'].setText(G.tr('settings.special_styles_toggle'))
+        self.special_styles_header_labels['color'].setText(G.tr('settings.special_styles_color'))
+        self.special_styles_header_labels['html'].setText(G.tr('settings.special_styles_html'))
+        self.special_styles_header_labels['smart_space'].setText(G.tr('settings.special_styles_smart_space'))
+        for row in self.special_styles_rows:
+            self._applySpecialStyleRowTexts(row)
+        for name, label in self.shortcut_labels.items():
+            label.setText(G.tr(f'shortcut.{name}'))
+
+    def updateSpecialStyles(self):
+        """
+        Persist special style shortcuts from the table editor.
+        """
+        data = self.serializeSpecialStyles()
+        if not self._validateSpecialStyles(data):
+            return
+        S.GLOBAL.special_styles = data
+        S.GLOBAL.saveSetting('special_styles')
+        if self._win is not None:
+            self._win.buildMenuBar()
+        self.loadSpecialStyles()
+
+    def _validateSpecialStyles(self, data: list) -> bool:
+        static_shortcuts = {}
+        for name, action in G.SHORTCUT.items():
+            seqs = action.shortcuts() or []
+            if not seqs:
+                seq = action.shortcut()
+                if not seq.isEmpty():
+                    seqs = [seq]
+            for seq in seqs:
+                if not seq.isEmpty():
+                    key = seq.toString()
+                    static_shortcuts.setdefault(key, []).append(name)
+
+        seen = {}
+        duplicate_shortcuts = set()
+        for item in data:
+            shortcut = item.get('shortcut')
+            if not shortcut:
+                continue
+            if shortcut in seen:
+                duplicate_shortcuts.add(shortcut)
+            else:
+                seen[shortcut] = item
+
+        app_conflicts = set(seen.keys()) & set(static_shortcuts.keys())
+        if not duplicate_shortcuts and not app_conflicts:
+            return True
+
+        lines = []
+        for shortcut in sorted(duplicate_shortcuts):
+            lines.append(f"- {shortcut} ({G.tr('dialogs.settings.special_styles_conflict_special')})")
+        for shortcut in sorted(app_conflicts):
+            names = ", ".join(static_shortcuts.get(shortcut, []))
+            suffix = G.tr('dialogs.settings.special_styles_conflict_app')
+            if names:
+                suffix = f"{suffix}: {names}"
+            lines.append(f"- {shortcut} ({suffix})")
+
+        details = "\n".join(lines)
+        QMessageBox.critical(
+            None,
+            G.tr('dialogs.settings.special_styles_conflict_title'),
+            G.tr('dialogs.settings.special_styles_conflict_body', details=details),
+            defaultButton=QMessageBox.StandardButton.Ok
+        )
+        return False
+
+    def _applySpecialStyleRowTexts(self, row):
+        row['action'].setItemText(0, G.tr('settings.special_styles_action_style'))
+        row['action'].setItemText(1, G.tr('settings.special_styles_action_insert_html'))
+        row['toggle'].setItemText(0, G.tr('settings.special_styles_toggle_bold'))
+        row['toggle'].setItemText(1, G.tr('settings.special_styles_toggle_italic'))
+        row['toggle'].setItemText(2, G.tr('settings.special_styles_toggle_underline'))
+        row['remove'].setText(G.tr('settings.special_styles_remove'))
+        row['name'].setPlaceholderText(G.tr('settings.special_styles_name_placeholder'))
+        row['color'].setPlaceholderText(G.tr('settings.special_styles_color_placeholder'))
+        row['html'].setPlaceholderText(G.tr('settings.special_styles_html_placeholder'))
+
+    def _updateSpecialStyleRowVisibility(self, row):
+        is_style = row['action'].currentIndex() == 0
+        row['toggle'].setVisible(is_style)
+        row['color'].setVisible(is_style)
+        row['html'].setVisible(not is_style)
+        row['smart_space'].setVisible(not is_style)
+
+    def addSpecialStyleRow(self, data=None):
+        row_widget = QWidget()
+        layout = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        row_widget.setLayout(layout)
+
+        name = QLineEdit()
+        name.setPlaceholderText(G.tr('settings.special_styles_name_placeholder'))
+        shortcut = QKeySequenceEdit()
+        shortcut.setClearButtonEnabled(True)
+        action = QComboBox()
+        action.addItems([
+            G.tr('settings.special_styles_action_style'),
+            G.tr('settings.special_styles_action_insert_html'),
+        ])
+        toggle = QComboBox()
+        toggle.addItems([
+            G.tr('settings.special_styles_toggle_bold'),
+            G.tr('settings.special_styles_toggle_italic'),
+            G.tr('settings.special_styles_toggle_underline'),
+        ])
+        color = QLineEdit()
+        color.setPlaceholderText(G.tr('settings.special_styles_color_placeholder'))
+        html = QLineEdit()
+        html.setPlaceholderText(G.tr('settings.special_styles_html_placeholder'))
+        smart_space = QCheckBox()
+        remove = QPushButton(G.tr('settings.special_styles_remove'))
+        remove.setFixedWidth(70)
+
+        layout.addWidget(name, 1)
+        layout.addWidget(shortcut, 1)
+        layout.addWidget(action, 1)
+        layout.addWidget(toggle, 1)
+        layout.addWidget(color, 1)
+        layout.addWidget(html, 2)
+        layout.addWidget(smart_space, 0)
+        layout.addWidget(remove, 0)
+
+        row = {
+            'widget': row_widget,
+            'layout': layout,
+            'name': name,
+            'shortcut': shortcut,
+            'action': action,
+            'toggle': toggle,
+            'color': color,
+            'html': html,
+            'smart_space': smart_space,
+            'remove': remove,
+        }
+        self.special_styles_rows.append(row)
+        self.L_special_styles_rows.addWidget(row_widget)
+
+        def _remove_row():
+            self.special_styles_rows.remove(row)
+            row_widget.setParent(None)
+            row_widget.deleteLater()
+
+        remove.clicked.connect(_remove_row)
+        action.currentIndexChanged.connect(lambda *_args: self._updateSpecialStyleRowVisibility(row))
+
+        if isinstance(data, dict):
+            name.setText(str(data.get('name', '')))
+            shortcut.setKeySequence(QKeySequence(str(data.get('shortcut', ''))))
+            action_value = str(data.get('action', 'style')).lower()
+            action.setCurrentIndex(0 if action_value == 'style' else 1)
+            toggle_value = str(data.get('toggle', 'bold')).lower()
+            if toggle_value == 'italic':
+                toggle.setCurrentIndex(1)
+            elif toggle_value == 'underline':
+                toggle.setCurrentIndex(2)
+            else:
+                toggle.setCurrentIndex(0)
+            color.setText(str(data.get('color', '')))
+            html.setText(str(data.get('html', '')))
+            smart_space.setChecked(bool(data.get('smart_space', False)))
+
+        self._updateSpecialStyleRowVisibility(row)
+        return row
+
+    def clearSpecialStyleRows(self):
+        for row in list(self.special_styles_rows):
+            row['widget'].setParent(None)
+            row['widget'].deleteLater()
+        self.special_styles_rows = []
+
+    def loadSpecialStyles(self):
+        self.clearSpecialStyleRows()
+        raw = getattr(S.GLOBAL, 'special_styles', [])
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw) if raw else []
+            except (TypeError, json.JSONDecodeError):
+                data = []
+        elif isinstance(raw, dict):
+            data = list(raw.values())
+        elif isinstance(raw, list):
+            data = raw
+        else:
+            data = []
+        if not data:
+            self.addSpecialStyleRow()
+            return
+        for item in data:
+            if isinstance(item, dict):
+                self.addSpecialStyleRow(item)
+
+    def serializeSpecialStyles(self) -> list:
+        result = []
+        for row in self.special_styles_rows:
+            shortcut = row['shortcut'].keySequence().toString()
+            if not shortcut:
+                continue
+            item = {
+                'shortcut': shortcut,
+            }
+            name = row['name'].text().strip()
+            if name:
+                item['name'] = name
+            if row['action'].currentIndex() == 0:
+                item['action'] = 'style'
+                toggle_idx = row['toggle'].currentIndex()
+                item['toggle'] = ['bold', 'italic', 'underline'][toggle_idx]
+                color = row['color'].text().strip()
+                if color:
+                    item['color'] = color
+            else:
+                item['action'] = 'insert_html'
+                html_val = row['html'].text()
+                if not html_val:
+                    continue
+                item['html'] = html_val
+                if row['smart_space'].isChecked():
+                    item['smart_space'] = True
+            result.append(item)
+        return result
 
     def updateLocalSettings(self, domain, state):
         """
@@ -1357,8 +1684,8 @@ class Settings(QDialog):
         if state and not S.LOCAL.PDF:
             QMessageBox.critical(
                 None,
-                "Typer - No reference",
-                "There is <b>no reference</b> linked to the current project.",
+                G.tr('dialogs.settings.no_reference_title'),
+                G.tr('dialogs.settings.no_reference_body'),
             )
             return
 
@@ -1408,6 +1735,7 @@ class Settings(QDialog):
         if domain == 'verbose_level':
             G.__debug_level__ = self.verbose_eq[state]
             G.logger.setLevel(self.verbose_eq[state])
+            S.GLOBAL.verbose_level = self.verbose_eq[state]
 
         # Switch application theme and let UI refresh accordingly.
         elif domain == 'theme':
@@ -1487,9 +1815,12 @@ class Settings(QDialog):
             if sample_rate > G.audio_input_devices[S.GLOBAL.audio_input_device]['sample']:
                 QMessageBox.critical(
                     None,
-                    "Too big sample rate",
-                    f"""<b>Sample rate {sample_rate} for the device '{S.GLOBAL.audio_input_device}' too big</b>, 
-                    reversing to 16k...""",
+                    G.tr('dialogs.settings.sample_rate_title'),
+                    G.tr(
+                        'dialogs.settings.sample_rate_body',
+                        sample_rate=sample_rate,
+                        device=S.GLOBAL.audio_input_device
+                    ),
                     defaultButton=QMessageBox.StandardButton.Ok
                 )
                 sample_rate = 16000
@@ -1498,7 +1829,7 @@ class Settings(QDialog):
 
         # Let user choose the audio recording folder.
         elif domain == 'audio_record_path':
-            dialog = QFileDialog(None, 'Audio Record Path', S.GLOBAL.audio_record_path)
+            dialog = QFileDialog(None, G.tr('dialogs.settings.audio_record_path_title'), S.GLOBAL.audio_record_path)
 
             # we define some defaults settings used by all our file dialogs
             dialog.setFileMode(QFileDialog.FileMode.DirectoryOnly)
@@ -1531,9 +1862,24 @@ class Settings(QDialog):
                 uniq='grammar_note'
             )
 
-        # Persist global setting (except verbose level, handled separately).
-        if domain != 'verbose_level':
+        # Persist global setting (verbose level handled explicitly).
+        if domain == 'verbose_level':
+            S.GLOBAL.saveSetting('verbose_level')
+        else:
             S.GLOBAL.saveSetting(domain)
+
+    def updateShortcutSetting(self, name: str, sequence: QKeySequence):
+        """
+        Update a shortcut mapping, apply it to the action, and persist to YAML.
+        """
+        if name not in G.SHORTCUT:
+            return
+        text = sequence.toString()
+        G.SHORTCUT[name].update_shortcut(text)
+        if not isinstance(S.GLOBAL.shortcuts, dict):
+            S.GLOBAL.shortcuts = {}
+        S.GLOBAL.shortcuts[name] = text
+        S.GLOBAL.saveSetting('shortcuts')
 
     def saveTahsinSettings(self):
         """Persist Tahsin settings to the backing YAML config."""
@@ -1572,8 +1918,47 @@ class Settings(QDialog):
             return
         self.updateTahsinSettings(section, key, value)
 
+    @staticmethod
+    def _is_ollama_installed() -> bool:
+        if shutil.which("ollama"):
+            return True
+
+        local_appdata = os.environ.get("LOCALAPPDATA", "")
+        program_files = os.environ.get("ProgramFiles", "")
+        program_files_x86 = os.environ.get("ProgramFiles(x86)", "")
+
+        candidates = [
+            os.path.join(local_appdata, "Programs", "Ollama", "ollama.exe"),
+            os.path.join(local_appdata, "Ollama", "ollama.exe"),
+            os.path.join(program_files, "Ollama", "ollama.exe"),
+            os.path.join(program_files_x86, "Ollama", "ollama.exe"),
+        ]
+
+        return any(path and os.path.isfile(path) for path in candidates)
+
+    @staticmethod
+    def _is_ollama_running() -> bool:
+        try:
+            result = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq ollama.exe"],
+                capture_output=True,
+                text=True,
+                check=False
+            )
+        except (OSError, ValueError):
+            return False
+
+        output = (result.stdout or "").lower()
+        return "ollama.exe" in output
+
+    def updateTahsinAvailability(self):
+        available = self._is_ollama_installed() and self._is_ollama_running()
+        self.G_tahsin.setEnabled(available)
+        self.tabs.setTabEnabled(self.tab_tahsin, available)
+
     def show(self):
         """Populate current settings values before showing the dialog."""
+        self.updateTahsinAvailability()
         # Sync UI widgets with stored global values.
         if self.lang_keys and S.GLOBAL.lang in self.lang_keys:
             self.lang.setCurrentIndex(self.lang_keys.index(S.GLOBAL.lang))
@@ -1609,6 +1994,15 @@ class Settings(QDialog):
         # Populate OLLAMA parameter controls.
         self.tahsin_mirostat.setValue(int(S.GLOBAL.tahsin.OLLAMA_PARAMS.get('mirostat', 0)))
         self.tahsin_num_ctx.setValue(int(S.GLOBAL.tahsin.OLLAMA_PARAMS.get('num_ctx', 2048)))
+
+        # Populate special styles editor.
+        self.loadSpecialStyles()
+
+        # Populate shortcuts.
+        for name, edit in self.shortcut_edits.items():
+            edit.blockSignals(True)
+            edit.setKeySequence(QKeySequence(G.SHORTCUT[name].shortcut))
+            edit.blockSignals(False)
 
         # Populate local (document) settings.
         self.audio_map.setChecked(S.LOCAL.audio_map)
@@ -1695,13 +2089,13 @@ class Navigator(QDialog):
 
         # if page range is wider than 1
         if start != end:
-            label = QLabel(f'[{start} ... {end}]')
+            label = QLabel(G.tr('dialogs.navigator.page_range', start=start, end=end))
 
             # here we add to buttons, for beginning and end
-            goto_start = QPushButton(f'Start ({start_title})')
+            goto_start = QPushButton(G.tr('dialogs.navigator.start', title=start_title))
             goto_start.pressed.connect(partial(goto_page, start))
             goto_start.setStyleSheet(f"background:#{self.evalCurrentColor(start_title)};color:#222;")
-            goto_end = QPushButton(f'End ({end_title})')
+            goto_end = QPushButton(G.tr('dialogs.navigator.end', title=end_title))
             goto_end.pressed.connect(partial(goto_page, end))
             goto_end.setStyleSheet(f"background:#{self.evalCurrentColor(end_title)};color:#222;")
 
@@ -1713,8 +2107,8 @@ class Navigator(QDialog):
         # if begin == end
         else:
             # then we just add one button to go to the corresponding page
-            label = QLabel(f'{start}')
-            goto = QPushButton(f'Go to ({start_title})')
+            label = QLabel(G.tr('dialogs.navigator.single_page', page=start))
+            goto = QPushButton(G.tr('dialogs.navigator.go_to', title=start_title))
             goto.pressed.connect(partial(goto_page, start))
             goto.setStyleSheet(f"background:#{self.evalCurrentColor(start_title)};color:#222;")
 
@@ -1799,7 +2193,7 @@ class Navigator(QDialog):
             i += 1
 
         # Display a brief summary of the scan.
-        self.WL_title.setText(f'{len(pages)} pages filled, {len(blocks)} blocks')
+        self.WL_title.setText(G.tr('dialogs.navigator.summary', pages=len(pages), blocks=len(blocks)))
 
         # Expand the window height based on number of blocks.
         self.setFixedHeight(len(blocks) * 35 + 35)
@@ -1848,48 +2242,89 @@ class Exporter(QDialog):
         if self.settings['previous_export']:
             self.WI_path.setText(self.settings['previous_export'])
 
-        self.B_browse = QPushButton("...")
+        self.B_browse = QPushButton(G.tr('dialogs.common.browse'))
         self.B_browse.clicked.connect(self.pick_file)
 
-        self.WC_quality = QCheckBox("High Quality Export : ")
+        self.WC_quality = QCheckBox(G.tr('dialogs.exporter.high_quality'))
 
         self.W_zoomFactor = QDoubleSpinBox(minimum=0.5, value=1.1, maximum=4.0)
 
         self.W_header = QLineEdit()
         self.W_footer = QLineEdit()
-        self.WC_pageNumbers = QCheckBox("Show page numbers in footer")
+        self.WC_pageNumbers = QCheckBox(G.tr('dialogs.exporter.show_page_numbers'))
         self.WC_pageNumbers.setChecked(True)
 
-        self.WC_openAtFinish = QCheckBox("Open file when export finishes")
+        self.WC_openAtFinish = QCheckBox(G.tr('dialogs.exporter.open_when_done'))
         self.WC_openAtFinish.setChecked(True)
         self.W_log = QPlainTextEdit()
 
-        def log_update(x):
-            """
-            Append a log line and keep the view scrolled to the end.
+        self.PDF_exporter.log.connect(self._append_log)
 
-            Args:
-                x: Log message line.
-            """
-            self.W_log.insertPlainText(f"{x}\n")
-            self.W_log.ensureCursorVisible()
+        self.W_pageModeAll = QRadioButton(G.tr('dialogs.exporter.page_mode_all'))
+        self.W_pageModeRange = QRadioButton(G.tr('dialogs.exporter.page_mode_range'))
+        self.W_pageModeList = QRadioButton(G.tr('dialogs.exporter.page_mode_list'))
+        self.W_pageModeAll.setChecked(True)
 
-        self.PDF_exporter.log.connect(log_update)
+        self.pageModeGroup = QButtonGroup(self)
+        self.pageModeGroup.addButton(self.W_pageModeAll)
+        self.pageModeGroup.addButton(self.W_pageModeRange)
+        self.pageModeGroup.addButton(self.W_pageModeList)
 
-        self.B_cancel = QPushButton("Cancel")
+        self.W_pageRangeStart = QSpinBox()
+        self.W_pageRangeEnd = QSpinBox()
+        self.W_pageRangeStart.setMinimum(0)
+        self.W_pageRangeEnd.setMinimum(0)
+
+        self.W_pageList = QLineEdit()
+        self.W_pageList.setPlaceholderText(G.tr('dialogs.exporter.page_list_placeholder'))
+        self.W_pageList.setEnabled(False)
+
+        self.W_pageRangeTo = QLabel(G.tr('dialogs.exporter.page_range_to'))
+        self.W_pageListHint = QLabel(G.tr('dialogs.exporter.page_list_hint'))
+        self.W_pageListHint.setWordWrap(True)
+
+        self.B_cancel = QPushButton(G.tr('dialogs.common.cancel'))
         self.B_cancel.clicked.connect(self.close)
-        self.B_export = QPushButton("Export")
+        self.B_export = QPushButton(G.tr('dialogs.exporter.export'))
         self.B_export.clicked.connect(self.export)
 
-        self.L_main.addLayout(LineLayout(self, "Path : ", self.WI_path, self.B_browse))
-        self.L_main.addLayout(LineLayout(self, self.WC_quality, "Zoom factor : ", self.W_zoomFactor))
-        self.L_main.addLayout(LineLayout(self, "Header : ", self.W_header))
-        self.L_main.addLayout(LineLayout(self, "Footer : ", self.W_footer))
+        self.L_main.addLayout(LineLayout(self, G.tr('dialogs.exporter.path_label'), self.WI_path, self.B_browse))
+        self.L_main.addLayout(LineLayout(self, self.WC_quality, G.tr('dialogs.exporter.zoom_factor_label'), self.W_zoomFactor))
+        self.L_main.addLayout(LineLayout(self, G.tr('dialogs.exporter.header_label'), self.W_header))
+        self.L_main.addLayout(LineLayout(self, G.tr('dialogs.exporter.footer_label'), self.W_footer))
         self.L_main.addLayout(LineLayout(self, self.WC_pageNumbers))
+
+        page_group = QGroupBox(G.tr('dialogs.exporter.page_selection_label'))
+        page_layout = QVBoxLayout(page_group)
+        page_line_all = QHBoxLayout()
+        page_line_all.addWidget(self.W_pageModeAll)
+        page_line_all.addStretch(1)
+        page_layout.addLayout(page_line_all)
+
+        page_line_range = QHBoxLayout()
+        page_line_range.addWidget(self.W_pageModeRange)
+        page_line_range.addWidget(self.W_pageRangeStart)
+        page_line_range.addWidget(self.W_pageRangeTo)
+        page_line_range.addWidget(self.W_pageRangeEnd)
+        page_line_range.addStretch(1)
+        page_layout.addLayout(page_line_range)
+
+        page_line_list = QHBoxLayout()
+        page_line_list.addWidget(self.W_pageModeList)
+        page_line_list.addWidget(self.W_pageList, stretch=1)
+        page_layout.addLayout(page_line_list)
+        page_layout.addWidget(self.W_pageListHint)
+
+        self.L_main.addWidget(page_group)
         self.L_main.addWidget(self.W_log)
         self.L_main.setStretchFactor(self.W_log, 1)
         self.L_main.addLayout(LineLayout(self, self.WC_openAtFinish))
         self.L_main.addLayout(LineLayout(self, self.B_cancel, self.B_export))
+
+        self.W_pageModeAll.toggled.connect(self._update_page_widgets)
+        self.W_pageModeRange.toggled.connect(self._update_page_widgets)
+        self.W_pageModeList.toggled.connect(self._update_page_widgets)
+        self._update_page_widgets()
 
         self.propagateFont()
 
@@ -1913,6 +2348,10 @@ class Exporter(QDialog):
         # Reset log view for the new export session.
         self.W_log.clear()
 
+        selected_pages = self._collect_selected_pages(S.LOCAL.BOOK)
+        if selected_pages == []:
+            return
+
         # Forward current UI settings to the exporter.
         self.PDF_exporter.settings.update({
             'path': self.WI_path.text(),
@@ -1920,7 +2359,8 @@ class Exporter(QDialog):
             'hq': self.WC_quality.isChecked(),
             'header': self.W_header.text(),
             'footer': self.W_footer.text(),
-            'page_numbers': self.WC_pageNumbers.isChecked()
+            'page_numbers': self.WC_pageNumbers.isChecked(),
+            'pages': selected_pages
         })
 
         # Export the entire book as a single HTML document.
@@ -1935,10 +2375,10 @@ class Exporter(QDialog):
         Open a dialog to select the PDF output path.
         """
         # Use default path as the starting directory.
-        dialog = QFileDialog(None, "Pick saved PDF's filepath", S.GLOBAL.default_path)
+        dialog = QFileDialog(None, G.tr('dialogs.exporter.pick_pdf_title'), S.GLOBAL.default_path)
         dialog.setFileMode(dialog.FileMode.AnyFile)
         dialog.setDefaultSuffix("pdf")
-        dialog.setNameFilter("PDF Files (*.pdf)")
+        dialog.setNameFilter(G.tr('typer.dialog.pdf_name_filter'))
         dialog.setAcceptMode(dialog.AcceptMode.AcceptSave)
 
         # Commit the selected file path to UI and exporter settings.
@@ -1965,7 +2405,151 @@ class Exporter(QDialog):
         # Clear log output each time the dialog opens.
         self.W_log.clear()
 
+        self._sync_page_range_bounds()
+        self._update_page_widgets()
+
         super(Exporter, self).show()
+
+    def _append_log(self, message: str):
+        """
+        Append a log line and keep the view scrolled to the end.
+        """
+        self.W_log.insertPlainText(f"{message}\n")
+        self.W_log.ensureCursorVisible()
+
+    def _sync_page_range_bounds(self):
+        """
+        Sync the range inputs with the current book page bounds.
+        """
+        try:
+            pages = self._get_book_pages(S.LOCAL.BOOK)
+            if pages:
+                min_page, max_page = min(pages), max(pages)
+            else:
+                min_page, max_page = 0, 0
+        except Exception:
+            min_page, max_page = 0, 0
+
+        if min_page > max_page:
+            min_page, max_page = max_page, min_page
+
+        self.W_pageRangeStart.setRange(min_page, max_page)
+        self.W_pageRangeEnd.setRange(min_page, max_page)
+        if not self.W_pageRangeStart.value():
+            self.W_pageRangeStart.setValue(min_page)
+        if not self.W_pageRangeEnd.value():
+            self.W_pageRangeEnd.setValue(max_page)
+
+    def _update_page_widgets(self):
+        is_range = self.W_pageModeRange.isChecked()
+        is_list = self.W_pageModeList.isChecked()
+        self.W_pageRangeStart.setEnabled(is_range)
+        self.W_pageRangeEnd.setEnabled(is_range)
+        self.W_pageRangeTo.setEnabled(is_range)
+        self.W_pageList.setEnabled(is_list)
+
+    def _parse_custom_page_list(self, text: str) -> tuple[set[int], list[str]]:
+        pages = set()
+        invalid = []
+
+        for part in text.split(';'):
+            part = part.strip()
+            if not part:
+                continue
+
+            if ':' in part:
+                left, right = part.split(':', 1)
+                left = left.strip()
+                right = right.strip()
+                if not left or not right:
+                    invalid.append(part)
+                    continue
+                try:
+                    start = int(left)
+                    end = int(right)
+                except ValueError:
+                    invalid.append(part)
+                    continue
+                if start <= end:
+                    rng = range(start, end + 1)
+                else:
+                    rng = range(end, start + 1)
+                pages.update(rng)
+            else:
+                try:
+                    pages.add(int(part))
+                except ValueError:
+                    invalid.append(part)
+
+        return pages, invalid
+
+    @staticmethod
+    def _get_book_pages(book) -> list[int]:
+        if book is None:
+            return []
+        if hasattr(book, "pages") and callable(getattr(book, "pages")):
+            try:
+                return list(book.pages())
+            except Exception:
+                return []
+        if hasattr(book, "getBook") and callable(getattr(book, "getBook")):
+            try:
+                return list(book.getBook().keys())
+            except Exception:
+                return []
+        if hasattr(book, "_pages"):
+            try:
+                return list(getattr(book, "_pages").keys())
+            except Exception:
+                return []
+        try:
+            return list(book)
+        except Exception:
+            return []
+
+    def _collect_selected_pages(self, book):
+        """
+        Return the selected pages list or None for all pages.
+        """
+        all_pages = sorted(self._get_book_pages(book))
+        if not all_pages:
+            self._append_log('No pages available to export.')
+            return []
+
+        if self.W_pageModeAll.isChecked():
+            return None
+
+        if self.W_pageModeRange.isChecked():
+            start = int(self.W_pageRangeStart.value())
+            end = int(self.W_pageRangeEnd.value())
+            if start > end:
+                self._append_log('Start page is greater than end page; swapping the range.')
+                start, end = end, start
+            selected = [p for p in all_pages if start <= p <= end]
+            if not selected:
+                self._append_log('Selected range contains no valid pages.')
+                return []
+            return selected
+
+        raw = self.W_pageList.text().strip()
+        if not raw:
+            self._append_log('Custom list is empty.')
+            return []
+
+        page_set, invalid = self._parse_custom_page_list(raw)
+        if invalid:
+            self._append_log(f'Ignored invalid entries: {", ".join(invalid)}')
+
+        selected = [p for p in all_pages if p in page_set]
+        if not selected:
+            self._append_log('Custom list does not match any pages.')
+            return []
+
+        missing = sorted(page_set.difference(set(all_pages)))
+        if missing:
+            self._append_log(f'Pages not found in book: {", ".join(map(str, missing))}')
+
+        return selected
 
 
 class Conjugate(QDialog):
@@ -2334,7 +2918,7 @@ class LexiconView(QWidget):
         self.W_search.setCompleter(self.completer)
         self.W_search.returnPressed.connect(self.search)
         self.C_by_root = QCheckBox()
-        self.C_by_root.setText('By Root')
+        self.C_by_root.setText(G.tr('dialogs.lexicon.by_root'))
 
         def update_string_list(state):
             """Swap completer data based on root/word mode."""
@@ -2350,7 +2934,7 @@ class LexiconView(QWidget):
         self.W_highlight.textChanged.connect(self.highlight)
 
         self.WL_root = QLabel()
-        self.B_root = QPushButton('Go To Root')
+        self.B_root = QPushButton(G.tr('dialogs.lexicon.go_to_root'))
         self.B_root.keyPressEvent = None
         self.B_root.clicked.connect(self.goToRoot)
 
@@ -2359,12 +2943,12 @@ class LexiconView(QWidget):
 
         L_main.addLayout(LineLayout(
             None,
-            'Search :',
+            G.tr('dialogs.lexicon.search_label'),
             self.W_search,
             self.C_by_root,
-            'Sub-highlight',
+            G.tr('dialogs.lexicon.sub_highlight'),
             self.W_highlight,
-            'Root : ',
+            G.tr('dialogs.lexicon.root_label'),
             self.WL_root,
             self.B_root
         ))
@@ -2396,9 +2980,8 @@ class LexiconView(QWidget):
             if not res:
                 r = QMessageBox.warning(
                     None,
-                    "Can't find root",
-                    f"""The word '{needle}' can't be found, check search settings,
-                    or do you want to perform deep search ?""",
+                    G.tr('dialogs.lexicon.cant_find_root_title'),
+                    G.tr('dialogs.lexicon.cant_find_root_body', needle=needle),
                     defaultButton=QMessageBox.StandardButton.Ok,
                     buttons=QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
                 )
@@ -3216,7 +3799,7 @@ class TahsinDialog(QDialog):
         super().__init__(parent)
         self.isOnline = self.is_tahsin_server_reachable()
 
-        self.setWindowTitle('Tahsin')
+        self.setWindowTitle(G.tr('dialogs.tahsin.title'))
         self.setMinimumHeight(400)
         self.setMinimumWidth(600)
         self.setWindowFlags(Qt.WindowType.Window)
@@ -3243,17 +3826,20 @@ class TahsinDialog(QDialog):
         layout.setSpacing(0)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.offlineLabel = QLabel(f'''Offline, try again when server
-        ({S.GLOBAL.tahsin.General["host"]}:{S.GLOBAL.tahsin.General["port"]}) is online''')
+        self.offlineLabel = QLabel(G.tr(
+            'dialogs.tahsin.offline',
+            host=S.GLOBAL.tahsin.General["host"],
+            port=S.GLOBAL.tahsin.General["port"]
+        ))
 
         self.offlineLabel.setStyleSheet('color: red;')
         self.offlineLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.offlineLabel.setVisible(not self.isOnline)
 
-        refreshButton = QPushButton('Refresh')
+        refreshButton = QPushButton(G.tr('dialogs.tahsin.refresh'))
         refreshButton.pressed.connect(self.refresh)
         refreshButton.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        self.showConform = QCheckBox('Show conform texts')
+        self.showConform = QCheckBox(G.tr('dialogs.tahsin.show_conform'))
         self.showConform.stateChanged.connect(self.showConformChanged)
         self.showConform.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
 

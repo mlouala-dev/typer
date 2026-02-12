@@ -152,20 +152,13 @@ class Toolbar(QToolBar):
         Args:
             tool (QAction): The action to associate with the button.
         """
-
         b = QToolButton()
+        b.setAutoRaise(True)
+        b.setDefaultAction(tool)
 
         # Set fixed size based on toolbar height
         b.setFixedSize(self.height() - 5, self.height() - 5)
-        b.setAutoRaise(True)
-
-        # Copy properties from the QAction
-        b.setIcon(tool.icon())
-        b.setToolTip(tool.text())
-        b.setEnabled(tool.isEnabled())
-
-        # Connect click signal to action trigger
-        b.clicked.connect(tool.trigger)
+        b.setObjectName(tool.objectName())
 
         self.addWidget(b)
         self.buttons[tool.objectName()] = b
@@ -632,7 +625,9 @@ class StatusBar(QStatusBar):
         if state <= 0:
             # No active tasks, hide indicator
             self.processing_icon.hide()
-            self.killTimer(self.timer_id)
+            if self.timer_id:
+                self.killTimer(self.timer_id)
+                self.timer_id = 0
             self.max_counter = 1
             self.processing_progress.hide()
             return

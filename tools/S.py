@@ -14,6 +14,7 @@ import tempfile
 import os
 import re
 import math
+import logging
 from functools import partial
 from html.parser import HTMLParser
 import numpy as np
@@ -22,7 +23,7 @@ from PyQt6.QtWidgets import QApplication, QStyleFactory
 from PyQt6.QtGui import QPalette, QColor
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QThreadPool, QRunnable, QDir, QThread, QSemaphore, QMutex
 
-from tools import G, T, Audio
+from tools import G, T
 from tools.translitteration import translitterate
 
 QDir.addSearchPath('icons', G.rsc_path('images/icons'))
@@ -161,6 +162,31 @@ class _Settings(QObject):
         Also verifies that all keys in `self.defaults` exist in the loaded settings,
         inserting default values for any that are missing.
         """
+        # If this settings instance is backed by a YAML config, update it directly.
+        if (
+            getattr(self, "filename", "")
+            and os.path.splitext(self.filename)[1].lower() in (".yaml", ".yml")
+            and hasattr(self, "_yaml_read")
+            and hasattr(self, "_yaml_write")
+        ):
+            settings = self._yaml_read()
+
+            if not settings:
+                settings = dict(self.defaults)
+                self._yaml_write(settings)
+
+            changed = False
+            for key, setting in self.defaults.items():
+                if key not in settings:
+                    G.error(f'Core setting "{key}" not found, updating the file')
+                    settings[key] = setting
+                    changed = True
+
+            if changed:
+                self._yaml_write(settings)
+
+            return settings
+
         try:
             # Attempt to fetch all key-value pairs from the settings table
             settings = {key: stg for key, stg in self.cursor.execute('SELECT * FROM settings').fetchall()}
@@ -318,8 +344,17 @@ class GlobalSettings(_Settings):
             """
             Apply this style to the running QApplication.
             """
-            QApplication.setStyle(QStyleFactory.create("Fusion"))
-            QApplication.setPalette(self.palette)
+            app = QApplication.instance()
+            if app is None:
+                return
+            style = QStyleFactory.create("Fusion")
+            try:
+                if style is not None:
+                    QApplication.setStyle(style)
+                QApplication.setPalette(self.palette)
+            except (SystemError, RuntimeError):
+                # Guard against sporadic Qt style/palette errors in headless tests.
+                return
 
     class Dark(Style):
         name = 'Dark Theme'
@@ -1259,6 +1294,7 @@ class GlobalSettings(_Settings):
     defaults = {
         'lang': 'en',
         'theme': 'light',
+        'verbose_level': G.__debug_level__,
         'toolbar': True,
         'text_toolbar': False,
         'toolbar_size': 35,
@@ -1278,6 +1314,8 @@ class GlobalSettings(_Settings):
         'emoji_weight': 50,
         'check_grammar': True,
         'check_fast_typing': True,
+        'shortcuts': json.loads(json.dumps(G.SHORTCUT_DEFAULTS)),
+        'special_styles': [],
         'tahsin': {
             'General': {
                 'host': 'localhost',
@@ -1302,6 +1340,7 @@ class GlobalSettings(_Settings):
         ('general', (
             'lang',
             'theme',
+            'verbose_level',
         )),
         ('ui', (
             'toolbar',
@@ -1445,9 +1484,22 @@ class GlobalSettings(_Settings):
         if isinstance(tree.get('tahsin'), dict):
             settings['tahsin'] = tree['tahsin']
 
+        if isinstance(tree.get('special_styles'), dict):
+            styles = []
+            for _, style in tree['special_styles'].items():
+                if isinstance(style, dict):
+                    styles.append(style)
+            settings['special_styles'] = styles
+
         for key, value in tree.items():
-            if key not in section_keys and key not in self.defaults and key != 'tahsin':
+            if key not in section_keys and key not in self.defaults and key not in ('tahsin', 'misc'):
                 settings[key] = value
+
+        # Merge misc section keys into top-level settings.
+        if isinstance(tree.get('misc'), dict):
+            for key, value in tree['misc'].items():
+                if key not in settings:
+                    settings[key] = value
 
         return settings
 
@@ -1520,11 +1572,58 @@ class GlobalSettings(_Settings):
 
             lines.append('')
 
-        extra_keys = [key for key in settings.keys() if key not in handled]
-        if extra_keys:
+        shortcuts = settings.get('shortcuts')
+        shortcuts_defaults = self.defaults.get('shortcuts', {})
+        if isinstance(shortcuts, dict):
+            lines.append('shortcuts:')
+            handled.add('shortcuts')
+
+            if isinstance(shortcuts_defaults, dict) and shortcuts_defaults:
+                shortcut_order = list(shortcuts_defaults.keys())
+            else:
+                shortcut_order = list(shortcuts.keys())
+
+            for key in shortcut_order:
+                if key in shortcuts:
+                    lines.append(f'  {key}: {format_value(shortcuts[key])}')
+
+            for key, val in shortcuts.items():
+                if key in shortcut_order:
+                    continue
+                lines.append(f'  {key}: {format_value(val)}')
+
+            lines.append('')
+
+        special_styles = settings.get('special_styles')
+        if isinstance(special_styles, list):
+            lines.append('special_styles:')
+            handled.add('special_styles')
+            for idx, item in enumerate(special_styles, start=1):
+                if not isinstance(item, dict):
+                    continue
+                key = f'item_{idx}'
+                lines.append(f'  {key}:')
+                for field in ('name', 'shortcut', 'action', 'toggle', 'color', 'html', 'smart_space'):
+                    if field not in item:
+                        continue
+                    value = item.get(field)
+                    if value is None:
+                        continue
+                    if isinstance(value, str) and not value:
+                        continue
+                    lines.append(f'    {field}: {format_value(value)}')
+            lines.append('')
+
+        extra_items = {key: settings[key] for key in settings.keys() if key not in handled and key != 'misc'}
+        if isinstance(settings.get('misc'), dict):
+            for key, value in settings['misc'].items():
+                if key not in handled and key not in extra_items:
+                    extra_items[key] = value
+
+        if extra_items:
             lines.append('misc:')
-            for key in extra_keys:
-                lines.append(f'  {key}: {format_value(settings[key])}')
+            for key in sorted(extra_items.keys()):
+                lines.append(f'  {key}: {format_value(extra_items[key])}')
             lines.append('')
 
         if lines and lines[-1] == '':
@@ -1628,6 +1727,31 @@ class GlobalSettings(_Settings):
                                 settings['tahsin'][section][opt_key] = opt_value
                                 changed = True
                 continue
+            if key == 'shortcuts':
+                if not isinstance(settings.get('shortcuts'), dict):
+                    G.error('Core setting "shortcuts" not found, updating the file')
+                    settings['shortcuts'] = json.loads(json.dumps(default_value))
+                    changed = True
+                else:
+                    for shortcut_key, shortcut_val in default_value.items():
+                        if shortcut_key not in settings['shortcuts']:
+                            settings['shortcuts'][shortcut_key] = shortcut_val
+                            changed = True
+                continue
+            if key == 'special_styles':
+                raw_styles = settings.get('special_styles')
+                if isinstance(raw_styles, str):
+                    try:
+                        parsed = json.loads(raw_styles)
+                    except (TypeError, json.JSONDecodeError):
+                        parsed = []
+                    raw_styles = parsed
+                if isinstance(raw_styles, dict):
+                    raw_styles = list(raw_styles.values())
+                if not isinstance(raw_styles, list):
+                    raw_styles = []
+                settings['special_styles'] = raw_styles
+                continue
 
             if key not in settings:
                 G.error(f'Core setting "{key}" not found, updating the file')
@@ -1650,6 +1774,7 @@ class GlobalSettings(_Settings):
 
         self.lang = self.defaults['lang']
         self.theme = self.defaults['theme']
+        self.verbose_level = self.defaults['verbose_level']
         self.toolbar = self.defaults['toolbar']
         self.text_toolbar = self.defaults['text_toolbar']
         self.toolbar_size = self.defaults['toolbar_size']
@@ -1672,10 +1797,14 @@ class GlobalSettings(_Settings):
 
         self.check_grammar = self.defaults['check_grammar']
         self.check_fast_typing = self.defaults['check_fast_typing']
+        self.shortcuts = json.loads(json.dumps(self.defaults['shortcuts']))
+        self.special_styles = json.loads(json.dumps(self.defaults['special_styles']))
 
         self.tahsin = ConfigObject(self.defaults['tahsin'])
 
-        self.AUDIOMAP = Audio.AudioMap
+        # Avoid importing tools.Audio here to prevent circular imports during
+        # module initialization. This will be set when audio paths are configured.
+        self.AUDIOMAP = None
 
     def setTheme(self, theme):
         self.theme = theme
@@ -1704,7 +1833,9 @@ class GlobalSettings(_Settings):
 
         if os.path.isdir(self.audio_record_path):
             self.audio_record_epoch = int(os.stat(self.audio_record_path).st_ctime)
-            self.AUDIOMAP = Audio.AudioMap(self.audio_record_path)
+            # Lazy import to avoid circular import with tools.Audio.
+            from tools import Audio as _Audio
+            self.AUDIOMAP = _Audio.AudioMap(self.audio_record_path)
 
     def loadSettings(self):
         settings = self.loadCoreSettings()
@@ -1714,6 +1845,21 @@ class GlobalSettings(_Settings):
         self.lang = settings['lang']
         G.load_lang(self.lang)
         self.LEXICON = GlobalSettings.Lexicon()
+
+        raw_verbose = settings.get('verbose_level', self.defaults['verbose_level'])
+        if isinstance(raw_verbose, str):
+            level_map = {
+                'critical': logging.CRITICAL,
+                'error': logging.ERROR,
+                'warning': logging.WARNING,
+                'info': logging.INFO,
+                'debug': logging.DEBUG,
+                'silent': logging.NOTSET,
+            }
+            raw_verbose = level_map.get(raw_verbose.lower(), self.defaults['verbose_level'])
+        self.verbose_level = int(raw_verbose)
+        G.__debug_level__ = self.verbose_level
+        G.logger.setLevel(self.verbose_level)
 
         self.default_path = settings['default_path']
 
@@ -1751,6 +1897,9 @@ class GlobalSettings(_Settings):
         self.CORPUS.init()
         self.check_grammar = bool(settings['check_grammar'])
         self.check_fast_typing = bool(settings['check_fast_typing'])
+        self.shortcuts = settings.get('shortcuts', json.loads(json.dumps(self.defaults['shortcuts'])))
+        G.apply_shortcut_overrides(self.shortcuts)
+        self.special_styles = settings.get('special_styles', json.loads(json.dumps(self.defaults['special_styles'])))
 
         self.tahsin = ConfigObject(settings.get('tahsin', self.defaults['tahsin']))
 

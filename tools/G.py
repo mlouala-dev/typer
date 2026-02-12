@@ -25,7 +25,7 @@ from os.path import dirname, join, splitext
 from pathlib import Path
 from functools import wraps
 
-from PyQt6.QtGui import QPixmap, QFont, QIcon, QAction
+from PyQt6.QtGui import QPixmap, QFont, QIcon, QAction, QKeySequence
 from PyQt6.QtCore import Qt
 from PyQt6.QtSql import QSqlDatabase
 
@@ -33,7 +33,7 @@ from PyQt6.QtSql import QSqlDatabase
 __app__ = 'Typer'  # name
 __ver__ = 2.9  # version
 __ext__ = '786'  # extension
-__debug_level__ = logging.DEBUG
+__debug_level__ = logging.WARNING
 
 # the font(s) used by the app
 __la_font__ = 'Arial'
@@ -108,8 +108,35 @@ class MAX_SCREEN_SIZE:
 
 # PATH OPERATORS
 
+def _resolve_app_root() -> str:
+    """
+    Resolve the application's root folder.
+
+    Prefer the running script's directory, but fall back to the
+    repository root (parent of tools/) when invoked from test runners.
+    """
+    # Primary: the running script directory (works for normal app runs).
+    try:
+        primary = Path(argv[0]).resolve().parent
+        if (primary / 'rsc').is_dir():
+            return str(primary)
+    except Exception:
+        pass
+
+    # Fallback: repository root (parent of this file's directory).
+    try:
+        fallback = Path(__file__).resolve().parents[1]
+        if (fallback / 'rsc').is_dir():
+            return str(fallback)
+    except Exception:
+        pass
+
+    # Last resort: current working directory.
+    return str(Path.cwd().resolve())
+
+
 # the absolute path of the app
-__abs_path__ = dirname(argv[0])  # Root folder of the running script.
+__abs_path__ = _resolve_app_root()
 
 
 def abs_path(file: str = '') -> str:
@@ -499,17 +526,19 @@ class Shortcut(QAction):
         :param icon_name: base icon name in resource collection
         :param default_state: enabled state on creation
         """
-        self._shortcut = shortcut
-
-        # If shortcut specified, append it to the hint for display.
-        if shortcut != '':
-            hint += f' ({shortcut})'
-
-        self.hint = hint
+        self._shortcut = shortcut or ''
+        self.hint_base = hint
+        self.hint = self._format_hint(self._shortcut)
         self.name = name
         self.icon_name = icon_name
 
         self.default_state = default_state
+        self._registered = False
+
+    def _format_hint(self, shortcut: str) -> str:
+        if shortcut:
+            return f'{self.hint_base} ({shortcut})'
+        return self.hint_base
 
     def register(self, parent=None, action=None):
         """
@@ -527,9 +556,29 @@ class Shortcut(QAction):
         self.setIcon(QIcon(pixmap(f'icons:{self.icon_name}', 20)))
 
         self.setEnabled(self.default_state)
+        self._registered = True
 
         if action:
             self.triggered.connect(action)
+
+    @property
+    def shortcut(self) -> str:
+        return self._shortcut
+
+    def update_shortcut(self, shortcut: str):
+        """
+        Update the shortcut key sequence and refresh display text.
+        """
+        self._shortcut = shortcut or ''
+        self.hint = self._format_hint(self._shortcut)
+        if self._registered:
+            if self._shortcut:
+                self.setShortcut(self._shortcut)
+                self.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            else:
+                self.setShortcut(QKeySequence())
+            self.setToolTip(self.hint)
+            self.setText(self.hint)
 
 
 class Shortcut_Bank(dict):
@@ -540,52 +589,121 @@ class Shortcut_Bank(dict):
         self[kwargs['name']] = Shortcut(*args, **kwargs)
 
 
+SHORTCUT_DEFAULTS = {
+    'new': 'Ctrl+N',
+    'open': 'Ctrl+O',
+    'save': 'Ctrl+S',
+    'saveas': 'Ctrl+Shift+S',
+    'ref': 'Ctrl+R',
+    'tahsin': 'Ctrl+T',
+    'refresh_tahsin': 'Ctrl+Shift+T',
+    'undo': 'Ctrl+Z',
+    'redo': 'Ctrl+Y',
+    'cut': 'Ctrl+X',
+    'copy': 'Ctrl+C',
+    'paste': 'Ctrl+V',
+    'select_all': 'Ctrl+A',
+    'find': 'Ctrl+F',
+    'navigator': 'Alt+E',
+    'listen': 'Alt+A',
+    'note': 'Alt+Z',
+    'pdf': 'Alt+V',
+    'html': 'Alt+V',
+    'viewer': 'F2',
+    'settings': 'F3',
+    'lexicon': 'F4',
+    'bookmark': 'F6',
+    'quran_search': 'Ctrl+Alt+C',
+    'quran_insert': 'Alt+C',
+    'book_search': 'Ctrl+Alt+S',
+    'book_jumper': 'Alt+S',
+    'hadith_search': 'F5',
+    'bold': 'Ctrl+Shift+B',
+    'italic': 'Ctrl+Shift+I',
+    'underline': 'Ctrl+Shift+U',
+    'strike': 'Ctrl+Shift+K',
+    'clear_format': 'Ctrl+Shift+0',
+    'h1': 'Ctrl+Shift+1',
+    'h2': 'Ctrl+Shift+2',
+    'h3': 'Ctrl+Shift+3',
+    'h4': 'Ctrl+Shift+4',
+    'aleft': 'Ctrl+Shift+L',
+    'acenter': '',
+    'aright': 'Ctrl+Shift+R',
+    'ajustify': 'Ctrl+Shift+J',
+    'indent': 'Ctrl+]',
+    'outdent': 'Ctrl+[',
+    'list_bullet': 'Ctrl+Shift+8',
+    'list_number': 'Ctrl+Shift+7',
+    'zoom_in': 'Ctrl+=',
+    'zoom_out': 'Ctrl+-',
+    'zoom_reset': 'Ctrl+0',
+}
+
+
 SHORTCUT = Shortcut_Bank()  # Global shortcut registry used across the UI.
-SHORTCUT.add(shortcut='Ctrl+N', name='new', hint=tr('shortcut.new'), icon_name='New-File--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+O', name='open', hint=tr('shortcut.open'), icon_name='Download-File--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+S', name='save', hint=tr('shortcut.save'), icon_name='Floppy-Disk--Streamline-Core', default_state=False)
-SHORTCUT.add(shortcut='Ctrl+Shift+S', name='saveas', hint=tr('shortcut.saveas'), icon_name='Hard-Drive-1--Streamline-Core',
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['new'], name='new', hint=tr('shortcut.new'), icon_name='New-File--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['open'], name='open', hint=tr('shortcut.open'), icon_name='Download-File--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['save'], name='save', hint=tr('shortcut.save'), icon_name='Floppy-Disk--Streamline-Core', default_state=False)
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['saveas'], name='saveas', hint=tr('shortcut.saveas'), icon_name='Hard-Drive-1--Streamline-Core',
              default_state=False)
-SHORTCUT.add(shortcut='Ctrl+R', name='ref', hint=tr('shortcut.ref'), icon_name='File-Add-Alternate--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+T', name='tahsin', hint=tr('shortcut.tahsin'), icon_name='Ai-Edit-Spark--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+Shift+T', name='refresh_tahsin', hint=tr('shortcut.refresh_tahsin'), icon_name='Ai-Redo-Spark--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+F', name='find', hint=tr('shortcut.find'), icon_name='Magnifying-Glass--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+E', name='navigator', hint=tr('shortcut.navigator'), icon_name='Hand-Held--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+A', name='listen', hint=tr('shortcut.listen'), icon_name='Voice-Mail--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+Z', name='note', hint=tr('shortcut.note'), icon_name='Receipt-Add--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+V', name='pdf', hint=tr('shortcut.pdf'), icon_name="Convert-Pdf-2--Streamline-Core")
-SHORTCUT.add(shortcut='Alt+V', name='html', hint=tr('shortcut.html'), icon_name="File-Code-1--Streamline-Core")
-SHORTCUT.add(shortcut='F2', name='viewer', hint=tr('shortcut.viewer'), icon_name="Orientation-Portrait--Streamline-Core", default_state=False)
-SHORTCUT.add(shortcut='F3', name='settings', hint=tr('shortcut.settings'), icon_name="Vertical-Slider-Square--Streamline-Core")
-SHORTCUT.add(shortcut='F4', name='lexicon', hint=tr('shortcut.lexicon'), icon_name="Dictionary-Language-Book--Streamline-Core")
-SHORTCUT.add(shortcut='F6', name='bookmark', hint=tr('shortcut.bookmark'), icon_name="Task-List--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['ref'], name='ref', hint=tr('shortcut.ref'), icon_name='File-Add-Alternate--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['tahsin'], name='tahsin', hint=tr('shortcut.tahsin'), icon_name='Ai-Edit-Spark--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['refresh_tahsin'], name='refresh_tahsin', hint=tr('shortcut.refresh_tahsin'), icon_name='Ai-Redo-Spark--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['undo'], name='undo', hint=tr('shortcut.undo'), icon_name='Arrow-Reload-Horizontal-1--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['redo'], name='redo', hint=tr('shortcut.redo'), icon_name='Arrow-Reload-Horizontal-2--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['cut'], name='cut', hint=tr('shortcut.cut'), icon_name='Cut--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['copy'], name='copy', hint=tr('shortcut.copy'), icon_name='Empty-Clipboard--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['paste'], name='paste', hint=tr('shortcut.paste'), icon_name='Clipboard-Add--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['select_all'], name='select_all', hint=tr('shortcut.select_all'), icon_name='Check-Square--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['find'], name='find', hint=tr('shortcut.find'), icon_name='Magnifying-Glass--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['navigator'], name='navigator', hint=tr('shortcut.navigator'), icon_name='Hand-Held--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['listen'], name='listen', hint=tr('shortcut.listen'), icon_name='Voice-Mail--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['note'], name='note', hint=tr('shortcut.note'), icon_name='Receipt-Add--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['pdf'], name='pdf', hint=tr('shortcut.pdf'), icon_name="Convert-Pdf-2--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['html'], name='html', hint=tr('shortcut.html'), icon_name="File-Code-1--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['viewer'], name='viewer', hint=tr('shortcut.viewer'), icon_name="Orientation-Portrait--Streamline-Core", default_state=False)
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['settings'], name='settings', hint=tr('shortcut.settings'), icon_name="Vertical-Slider-Square--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['lexicon'], name='lexicon', hint=tr('shortcut.lexicon'), icon_name="Dictionary-Language-Book--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['bookmark'], name='bookmark', hint=tr('shortcut.bookmark'), icon_name="Task-List--Streamline-Core")
 
-SHORTCUT.add(shortcut='Ctrl+Alt+C', name='quran_search', hint=tr('shortcut.quran_search'), icon_name='Definition-Search-Book--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+C', name='quran_insert', hint=tr('shortcut.quran_insert'), icon_name='Script-2--Streamline-Core')
-SHORTCUT.add(shortcut='Ctrl+Alt+S', name='book_search', hint=tr('shortcut.book_search'), icon_name='Multiple-File-2--Streamline-Core')
-SHORTCUT.add(shortcut='Alt+S', name='book_jumper', hint=tr('shortcut.book_jumper'), icon_name='Tag--Streamline-Core')
-SHORTCUT.add(shortcut='F5', name='hadith_search', hint=tr('shortcut.hadith_search'), icon_name='Manual-Book--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['quran_search'], name='quran_search', hint=tr('shortcut.quran_search'), icon_name='Definition-Search-Book--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['quran_insert'], name='quran_insert', hint=tr('shortcut.quran_insert'), icon_name='Script-2--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['book_search'], name='book_search', hint=tr('shortcut.book_search'), icon_name='Multiple-File-2--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['book_jumper'], name='book_jumper', hint=tr('shortcut.book_jumper'), icon_name='Tag--Streamline-Core')
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['hadith_search'], name='hadith_search', hint=tr('shortcut.hadith_search'), icon_name='Manual-Book--Streamline-Core')
 
-SHORTCUT.add(shortcut='Ctrl+Shift+B', name='bold', hint=tr('shortcut.bold'), icon_name="Text-Style--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+I', name='italic', hint=tr('shortcut.italic'), icon_name="Pen-3--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+U', name='underline', hint=tr('shortcut.underline'), icon_name="Underline-Text-1--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+K', name='strike', hint=tr('shortcut.strike'), icon_name="Cut--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+0', name='clear_format', hint=tr('shortcut.clear_format'), icon_name="Delete-1--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+1', name='h1', hint=tr('shortcut.h1'), icon_name="Heading-1-Paragraph-Styles-Heading--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+2', name='h2', hint=tr('shortcut.h2'), icon_name="Heading-2-Paragraph-Styles-Heading--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+3', name='h3', hint=tr('shortcut.h3'), icon_name="Heading-3-Paragraph-Styles-Heading--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+4', name='h4', hint=tr('shortcut.h4'), icon_name="Paragraph--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+L', name='aleft', hint=tr('shortcut.aleft'), icon_name="Align-Left--Streamline-Core")
-SHORTCUT.add(shortcut='', name='acenter', hint=tr('shortcut.acenter'), icon_name="Align-Center--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+R', name='aright', hint=tr('shortcut.aright'), icon_name="Align-Right--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+J', name='ajustify', hint=tr('shortcut.ajustify'), icon_name="Text-Flow-Rows--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+]', name='indent', hint=tr('shortcut.indent'), icon_name="Move-Right--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+[', name='outdent', hint=tr('shortcut.outdent'), icon_name="Move-Left--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+8', name='list_bullet', hint=tr('shortcut.list_bullet'), icon_name="Bullet-List--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+Shift+7', name='list_number', hint=tr('shortcut.list_number'), icon_name="Ascending-Number-Order--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+=', name='zoom_in', hint=tr('shortcut.zoom_in'), icon_name="Add-1--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+-', name='zoom_out', hint=tr('shortcut.zoom_out'), icon_name="Subtract-1--Streamline-Core")
-SHORTCUT.add(shortcut='Ctrl+0', name='zoom_reset', hint=tr('shortcut.zoom_reset'), icon_name="Magnifying-Glass--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['bold'], name='bold', hint=tr('shortcut.bold'), icon_name="Text-Style--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['italic'], name='italic', hint=tr('shortcut.italic'), icon_name="Pen-3--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['underline'], name='underline', hint=tr('shortcut.underline'), icon_name="Underline-Text-1--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['strike'], name='strike', hint=tr('shortcut.strike'), icon_name="Cut--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['clear_format'], name='clear_format', hint=tr('shortcut.clear_format'), icon_name="Delete-1--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['h1'], name='h1', hint=tr('shortcut.h1'), icon_name="Heading-1-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['h2'], name='h2', hint=tr('shortcut.h2'), icon_name="Heading-2-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['h3'], name='h3', hint=tr('shortcut.h3'), icon_name="Heading-3-Paragraph-Styles-Heading--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['h4'], name='h4', hint=tr('shortcut.h4'), icon_name="Paragraph--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['aleft'], name='aleft', hint=tr('shortcut.aleft'), icon_name="Align-Left--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['acenter'], name='acenter', hint=tr('shortcut.acenter'), icon_name="Align-Center--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['aright'], name='aright', hint=tr('shortcut.aright'), icon_name="Align-Right--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['ajustify'], name='ajustify', hint=tr('shortcut.ajustify'), icon_name="Text-Flow-Rows--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['indent'], name='indent', hint=tr('shortcut.indent'), icon_name="Move-Right--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['outdent'], name='outdent', hint=tr('shortcut.outdent'), icon_name="Move-Left--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['list_bullet'], name='list_bullet', hint=tr('shortcut.list_bullet'), icon_name="Bullet-List--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['list_number'], name='list_number', hint=tr('shortcut.list_number'), icon_name="Ascending-Number-Order--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['zoom_in'], name='zoom_in', hint=tr('shortcut.zoom_in'), icon_name="Add-1--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['zoom_out'], name='zoom_out', hint=tr('shortcut.zoom_out'), icon_name="Subtract-1--Streamline-Core")
+SHORTCUT.add(shortcut=SHORTCUT_DEFAULTS['zoom_reset'], name='zoom_reset', hint=tr('shortcut.zoom_reset'), icon_name="Magnifying-Glass--Streamline-Core")
+
+
+def apply_shortcut_overrides(overrides: dict | None):
+    """
+    Apply shortcut overrides to the global registry.
+    """
+    if not isinstance(overrides, dict):
+        return
+    for name, shortcut in overrides.items():
+        if name in SHORTCUT:
+            SHORTCUT[name].update_shortcut(str(shortcut) if shortcut is not None else '')
 
 # LOGGING ROUTINES
 

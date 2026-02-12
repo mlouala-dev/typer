@@ -3,18 +3,30 @@ PDF viewer and export helpers.
 
 This module provides a lightweight PDF viewer (PyMuPDF) and a simplified
 PDF export pipeline that renders the whole book by joining all pages into
-one HTML document and printing it via Qt's PDF printer.
+one HTML document and printing it via Qt's PDF printer. When available,
+Qt WebEngine is used as a lighter HTML-to-PDF renderer and Qt's printer
+backend is kept as a fallback.
 """
+import os
 import re
+import tempfile
+import time
 
 import fitz
 
 from PyQt6 import QtPrintSupport
-from PyQt6.QtCore import QPoint, QRect, QRectF, QSize, QSizeF, Qt, pyqtSignal, QThread, QMarginsF
+from PyQt6.QtCore import QPoint, QRect, QRectF, QSize, QSizeF, Qt, pyqtSignal, QThread, QMarginsF, QEventLoop, QUrl
 from PyQt6.QtGui import QCloseEvent, QColor, QFont, QImage, QMouseEvent, QPainter, QPageLayout, QPageSize, QPen, QPixmap, QResizeEvent, QWheelEvent, QTextDocument, QShowEvent
-from PyQt6.QtWidgets import QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget, QMainWindow
+from PyQt6.QtWidgets import QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget, QMainWindow, QApplication
 
 from tools import G, S
+
+try:
+    from PyQt6.QtWebEngineCore import QWebEnginePage
+    _WEBENGINE_AVAILABLE = True
+except Exception:
+    QWebEnginePage = None
+    _WEBENGINE_AVAILABLE = False
 
 
 class Viewer(QWidget):
@@ -328,7 +340,9 @@ class PDF_Exporter(QThread):
             'factor': 1.0,
             'header': '',
             'footer': '',
-            'page_numbers': True
+            'page_numbers': True,
+            'pages': None,
+            'engine': 'auto'
         }
 
     def run(self):
@@ -358,7 +372,14 @@ class PDF_Exporter(QThread):
             return
 
         self.log.emit('Building HTML from book pages...')
-        html = self.build_book_html(book)
+        pages = self.settings.get('pages')
+        if pages is None:
+            html = self.build_book_html(book)
+        else:
+            try:
+                html = self.build_book_html(book, pages=pages)
+            except TypeError:
+                html = self.build_book_html(book)
 
         if not html.strip():
             # Nothing to export after filtering empty pages.
@@ -374,12 +395,18 @@ class PDF_Exporter(QThread):
         self.progress.emit(100, 'PDF export finished')
         self.finished.emit()
 
-    def build_book_html(self, book) -> str:
+    def build_book_html(self, book, pages=None) -> str:
         """
         Join all pages into a single HTML document.
         """
         # Collect all page ids in order so the export follows the book flow.
-        pages = sorted(book.pages())
+        all_pages = sorted(book.pages())
+        if pages is None:
+            pages = all_pages
+        else:
+            page_set = set(pages)
+            pages = [p for p in all_pages if p in page_set]
+
         if not pages:
             return ''
 
@@ -417,15 +444,305 @@ class PDF_Exporter(QThread):
         # Wrap everything into a single HTML document so Qt can paginate it.
         return f'<!DOCTYPE html><html><head>{head_html}</head><body>{body_html}</body></html>'
 
-    def render_html_to_pdf(self, html: str, path: str):
+    @staticmethod
+    def _css_escape(text: str) -> str:
+        """
+        Escape text for inclusion in a CSS string literal.
+        """
+        return (
+            (text or '')
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .strip()
+        )
+
+    def _build_weasyprint_css(self, base_font: QFont, factor: float, header_text: str, footer_text: str, show_numbers: bool) -> str:
+        """
+        Build a minimal CSS override for WeasyPrint output.
+        """
+        base_size = base_font.pointSizeF() if base_font.pointSizeF() > 0 else 12.0
+        scaled_size = max(base_size * factor, 1.0)
+        family = base_font.family()
+
+        header_text = (header_text or '').strip()
+        footer_text = (footer_text or '').strip()
+
+        top_content = ''
+        bottom_content = ''
+
+        if header_text:
+            top_content = f"\"{self._css_escape(header_text)}\""
+
+        if footer_text or show_numbers:
+            parts = []
+            if footer_text:
+                parts.append(f"\"{self._css_escape(footer_text)}\"")
+            if show_numbers:
+                if footer_text:
+                    parts.append("\" - \"")
+                parts.extend(["\"Page \"", "counter(page)", "\" / \"", "counter(pages)"])
+            bottom_content = " ".join(parts)
+
+        page_rule = [
+            "@page {",
+            "  size: A4;",
+            "  margin: 10mm;"
+        ]
+        if top_content:
+            page_rule.append(f"  @top-center {{ content: {top_content}; }}")
+        if bottom_content:
+            page_rule.append(f"  @bottom-center {{ content: {bottom_content}; }}")
+        page_rule.append("}")
+
+        css_parts = [
+            "\n".join(page_rule),
+            "body { margin: 0; }",
+            f"html {{ font-size: {scaled_size:.2f}pt; }}"
+        ]
+
+        if family:
+            css_parts.append(f"body {{ font-family: \"{self._css_escape(family)}\"; }}")
+
+        return "\n".join(css_parts)
+
+    def _build_webengine_css(self, base_font: QFont, factor: float) -> str:
+        """
+        Build a minimal CSS override for WebEngine output.
+        """
+        base_size = base_font.pointSizeF() if base_font.pointSizeF() > 0 else 12.0
+        scaled_size = max(base_size * factor, 1.0)
+        family = base_font.family()
+
+        css_parts = [
+            "@page { size: A4; margin: 10mm; }",
+            "body { margin: 0; }",
+            f"html {{ font-size: {scaled_size:.2f}pt; }}"
+        ]
+
+        if family:
+            css_parts.append(f"body {{ font-family: \"{self._css_escape(family)}\"; }}")
+
+        return "\n".join(css_parts)
+
+    @staticmethod
+    def _inject_style(html: str, style_text: str) -> str:
+        """
+        Inject a <style> block into the HTML <head>.
+        """
+        style_block = f"<style>{style_text}</style>"
+        if re.search(r"</head\s*>", html, flags=re.IGNORECASE):
+            return re.sub(r"</head\s*>", style_block + "</head>", html, count=1, flags=re.IGNORECASE)
+        if re.search(r"<html[^>]*>", html, flags=re.IGNORECASE):
+            return re.sub(r"<html[^>]*>", lambda m: m.group(0) + "<head>" + style_block + "</head>", html, count=1, flags=re.IGNORECASE)
+        return "<head>" + style_block + "</head>" + html
+
+    def _stamp_pdf_headers_footers(self, source_path: str, dest_path: str, base_font: QFont, factor: float, header_text: str, footer_text: str, show_numbers: bool):
+        """
+        Stamp header/footer text and optional page numbers onto a PDF file.
+        """
+        header_text = (header_text or '').strip()
+        footer_text = (footer_text or '').strip()
+        if not header_text and not footer_text and not show_numbers:
+            if source_path != dest_path:
+                os.replace(source_path, dest_path)
+            return
+
+        base_size = base_font.pointSizeF() if base_font.pointSizeF() > 0 else 12.0
+        font_size = max(base_size * factor * 0.9, 8.0)
+
+        margin_pt = (10.0 / 25.4) * 72.0
+
+        doc = fitz.open(source_path)
+        page_count = doc.page_count
+        if page_count < 1:
+            doc.close()
+            if source_path != dest_path:
+                os.replace(source_path, dest_path)
+            return
+
+        for page_index in range(page_count):
+            page = doc.load_page(page_index)
+            rect = page.rect
+
+            header_rect = fitz.Rect(rect.x0, rect.y0, rect.x1, rect.y0 + margin_pt)
+            footer_rect = fitz.Rect(rect.x0, rect.y1 - margin_pt, rect.x1, rect.y1)
+
+            if header_text:
+                page.insert_textbox(
+                    header_rect,
+                    header_text,
+                    fontsize=font_size,
+                    fontname="helv",
+                    align=1
+                )
+
+            footer_line = footer_text
+            if show_numbers:
+                page_label = f"Page {page_index + 1}/{page_count}"
+                footer_line = f"{footer_text} - {page_label}".strip(" -")
+
+            if footer_line:
+                page.insert_textbox(
+                    footer_rect,
+                    footer_line,
+                    fontsize=font_size,
+                    fontname="helv",
+                    align=1
+                )
+
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except OSError:
+                doc.close()
+                raise
+
+        doc.save(dest_path, deflate=True, garbage=4)
+        doc.close()
+
+        if source_path != dest_path:
+            try:
+                os.remove(source_path)
+            except OSError:
+                pass
+
+    def _render_html_to_pdf_webengine(self, html: str, path: str):
+        """
+        Render HTML to PDF using Qt WebEngine.
+        """
+        if not _WEBENGINE_AVAILABLE:
+            raise RuntimeError("Qt WebEngine is not available.")
+
+        app = QApplication.instance()
+        if app is None:
+            raise RuntimeError("QApplication is not initialized.")
+        if QThread.currentThread() != app.thread():
+            raise RuntimeError("Qt WebEngine requires the GUI thread.")
+
+        base_font = G.get_font()
+        factor = max(float(self.settings.get('factor', 1.0)), 0.1)
+        css = self._build_webengine_css(base_font, factor)
+        html = self._inject_style(html, css)
+
+        base_dir = getattr(S.GLOBAL, 'default_path', '') or os.getcwd()
+        base_url = QUrl.fromLocalFile(os.path.join(base_dir, ""))
+
+        page = QWebEnginePage()
+
+        def wait_for_load() -> bool:
+            load_loop = QEventLoop()
+            load_ok = {'ok': False}
+
+            def on_load_finished(ok: bool):
+                load_ok['ok'] = bool(ok)
+                load_loop.quit()
+
+            page.loadFinished.connect(on_load_finished)
+            load_loop.exec()
+            page.loadFinished.disconnect(on_load_finished)
+            return load_ok['ok']
+
+        temp_html_path = None
+        load_ok = False
+
+        # Large HTML strings can fail with setHtml; use a file-based load when big.
+        if len(html) <= 1_000_000:
+            page.setHtml(html, base_url)
+            load_ok = wait_for_load()
+
+        if not load_ok:
+            if len(html) > 1_000_000:
+                self.log.emit("Large HTML detected; loading via temporary file for WebEngine.")
+            else:
+                self.log.emit("WebEngine setHtml failed; retrying with temporary file.")
+
+            temp_html_path = os.path.join(
+                tempfile.gettempdir(),
+                f"typer_export_{os.getpid()}_{int(time.time() * 1000)}.html"
+            )
+            with open(temp_html_path, "w", encoding="utf-8") as handle:
+                handle.write(html)
+
+            page.load(QUrl.fromLocalFile(temp_html_path))
+            load_ok = wait_for_load()
+
+        if not load_ok:
+            if temp_html_path and os.path.exists(temp_html_path):
+                try:
+                    os.remove(temp_html_path)
+                except OSError:
+                    pass
+            raise RuntimeError("Qt WebEngine failed to load HTML.")
+
+        layout = QPageLayout(
+            QPageSize(QPageSize.PageSizeId.A4),
+            QPageLayout.Orientation.Portrait,
+            QMarginsF(10, 10, 10, 10),
+            QPageLayout.Unit.Millimeter
+        )
+
+        print_loop = QEventLoop()
+        done = {'ok': False}
+
+        def on_print_finished(_path: str, ok: bool):
+            done['ok'] = bool(ok)
+            print_loop.quit()
+
+        output_path = path
+        header_text = self.settings.get('header') or ''
+        footer_text = self.settings.get('footer') or ''
+        show_numbers = bool(self.settings.get('page_numbers', True))
+        needs_stamp = bool(header_text.strip() or footer_text.strip() or show_numbers)
+
+        if needs_stamp:
+            output_path = path + ".webengine.pdf"
+
+        if hasattr(page, "pdfPrintingFinished"):
+            page.pdfPrintingFinished.connect(on_print_finished)
+            page.printToPdf(output_path, layout)
+            print_loop.exec()
+            if not done['ok']:
+                raise RuntimeError("Qt WebEngine failed to write PDF.")
+        else:
+            data_holder = {'data': None}
+
+            def on_pdf_ready(data):
+                data_holder['data'] = bytes(data)
+                print_loop.quit()
+
+            page.printToPdf(on_pdf_ready, layout)
+            print_loop.exec()
+            if not data_holder['data']:
+                raise RuntimeError("Qt WebEngine failed to generate PDF.")
+            with open(output_path, "wb") as handle:
+                handle.write(data_holder['data'])
+
+        page.deleteLater()
+        QApplication.processEvents()
+
+        if temp_html_path and os.path.exists(temp_html_path):
+            try:
+                os.remove(temp_html_path)
+            except OSError:
+                pass
+
+        if needs_stamp:
+            self._stamp_pdf_headers_footers(output_path, path, base_font, factor, header_text, footer_text, show_numbers)
+
+    def _render_html_to_pdf_qt(self, html: str, path: str):
         """
         Render the given HTML to PDF using Qt's printer backend.
         """
         # Choose printer quality based on the user's "High Quality" toggle.
         if self.settings.get('hq'):
             printer = QtPrintSupport.QPrinter(QtPrintSupport.QPrinter.PrinterMode.HighResolution)
+            printer.setResolution(300)
         else:
             printer = QtPrintSupport.QPrinter()
+            printer.setResolution(96)
+
         printer.setOutputFormat(QtPrintSupport.QPrinter.OutputFormat.PdfFormat)
         printer.setOutputFileName(path)
         printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
@@ -442,6 +759,20 @@ class PDF_Exporter(QThread):
         doc = QTextDocument()
         doc.setDefaultFont(font)
         doc.setHtml(html)
+
+        # Header/footer text and page-number toggle.
+        header_text = (self.settings.get('header') or '').strip()
+        footer_text = (self.settings.get('footer') or '').strip()
+        show_numbers = bool(self.settings.get('page_numbers', True))
+
+        # If there is no header/footer, use Qt's built-in printing for leaner output.
+        if not header_text and not footer_text and not show_numbers:
+            page_rect = printer.pageRect(QtPrintSupport.QPrinter.Unit.Point)
+            doc.setPageSize(QSizeF(page_rect.size()))
+            print_method = getattr(doc, "print", None) or getattr(doc, "print_", None)
+            if print_method:
+                print_method(printer)
+                return
 
         # Reserve header/footer areas and lay out content within the remaining space.
         def mm_to_px(mm: float) -> float:
@@ -460,11 +791,6 @@ class PDF_Exporter(QThread):
 
         doc.setPageSize(QSizeF(content_rect.size()))
         page_count = max(doc.pageCount(), 1)
-
-        # Header/footer text and page-number toggle.
-        header_text = (self.settings.get('header') or '').strip()
-        footer_text = (self.settings.get('footer') or '').strip()
-        show_numbers = bool(self.settings.get('page_numbers', True))
 
         header_font = QFont(font)
         footer_font = QFont(font)
@@ -517,6 +843,24 @@ class PDF_Exporter(QThread):
             self.progress.emit(progress, f'Rendering page {page_index + 1}/{page_count}')
 
         painter.end()
+
+    def render_html_to_pdf(self, html: str, path: str):
+        """
+        Render the given HTML to PDF.
+
+        Prefer Qt WebEngine (lighter output) when available, and fall back
+        to Qt's printer backend otherwise.
+        """
+        engine = (self.settings.get('engine') or 'auto').strip().lower()
+
+        if engine in ('auto', 'webengine') and _WEBENGINE_AVAILABLE:
+            try:
+                self._render_html_to_pdf_webengine(html, path)
+                return
+            except Exception as exc:
+                self.log.emit(f"Qt WebEngine failed ({exc}). Falling back to Qt PDF renderer.")
+
+        self._render_html_to_pdf_qt(html, path)
 
     def _split_html(self, html_text: str) -> tuple[str, str]:
         """
