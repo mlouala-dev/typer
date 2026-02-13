@@ -120,7 +120,7 @@ class TyperWIN(QMainWindow):
         G.SHORTCUT['h1'].register(self, partial(self.formatHeading, Styles.Header))
         G.SHORTCUT['h2'].register(self, partial(self.formatHeading, Styles.Title))
         G.SHORTCUT['h3'].register(self, partial(self.formatHeading, Styles.Subtitle))
-        G.SHORTCUT['h4'].register(self, partial(self.formatHeading, None))
+        G.SHORTCUT['h4'].register(self, partial(self.formatHeading, Styles.Heading4))
         G.SHORTCUT['aleft'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignLeft))
         G.SHORTCUT['acenter'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignCenter))
         G.SHORTCUT['aright'].register(self, partial(self.formatAlign, Qt.AlignmentFlag.AlignRight))

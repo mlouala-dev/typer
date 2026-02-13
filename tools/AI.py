@@ -13,6 +13,7 @@ from google import genai
 from PyQt6.QtCore import QRunnable
 
 from tools import G
+from tools.styles import Styles
 
 
 
@@ -226,27 +227,29 @@ class GeminiGeneration(QRunnable):
             if not self.hadith_html_splitter.match(html_part) and step == 0:
                 prompt = PROMPT_SIMPLE.format(course=part)
                 two_part_case = False
-                
+
                 # Verify that we have content to process
                 if len(part.strip()) == 0:
                     raise AssertionError
-                
+
             else:
                 # Hadith + explanation spans two consecutive parts.
                 assert self.hadith_html_splitter.match(html_part)
-                
+
+            next_part = ''
+            if step + 1 < len(parts):
                 # Prepare the next part (explanation) by converting H1/H2 tags to markdown headers
                 next_html_part = self.replace_h1.sub(r'<p># \1</p>', parts[step + 1])
                 next_html_part = self.replace_h2.sub(r'<p>## \1</p>', next_html_part)
-                
+
                 next_part = self.convert_to_markdown(next_html_part).strip()
-                
+
                 # Collect audio tags from the explanation part as well
                 audio_tags += self.audio_clean.findall(parts[step + 1])
-                
-                # Format the prompt with both the Hadith and its explanation
-                prompt = PROMPT_HADITH.format(hadith=part, explanation=next_part)
-                two_part_case = True
+
+            # Format the prompt with both the Hadith and its explanation
+            prompt = PROMPT_HADITH.format(hadith=part, explanation=next_part)
+            two_part_case = True
                 
             # Call Gemini API
             response = self.client.models.generate_content(model="gemini-3-pro-preview", contents=prompt)
@@ -271,13 +274,42 @@ class GeminiGeneration(QRunnable):
                 extensions=['extra', 'tables', 'fenced_code', 'codehilite', 'admonition', 'nl2br','sane_lists',]
             ).convert(gemini_answer)
             
-            htag_match = re.compile(r'<h\d>(.*?)</h\d>', flags=re.MULTILINE)
-            
-            # Replace HTML headers with a styled Qt paragraph. Reuse audio tag if available.
-            if len(audio_tags) > 1:
-                html_body_answer = htag_match.sub(r'''<p style=" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:10px; -qt-user-state:3; line-height:100%;"><span style=" font-family:'Calibri'; font-size:17pt; font-weight:700;">''' + audio_tags[1] + r'''\1</span></p>''', html_body_answer)
-            else:
-                html_body_answer = htag_match.sub(r'''<p style=" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:10px; -qt-user-state:3; line-height:100%;"><span style=" font-family:'Calibri'; font-size:17pt; font-weight:700;">\1</span></p>''', html_body_answer)
+            htag_match = re.compile(r'<h(?P<level>[1-6])(?P<attrs>[^>]*)>(?P<content>.*?)</h\1>',
+                                    flags=re.MULTILINE | re.DOTALL)
+
+            heading_states = {
+                1: Styles.Header.id,
+                2: Styles.Title.id,
+                3: Styles.Subtitle.id,
+                4: getattr(Styles, "Heading4", Styles.Subtitle).id,
+            }
+            audio_tag = audio_tags[1] if len(audio_tags) > 1 else ''
+
+            def _inject_state(attrs: str, state: int | None) -> str:
+                if state is None:
+                    return attrs
+                style_match = re.search(r'style="([^"]*)"', attrs)
+                if style_match:
+                    style_val = style_match.group(1)
+                    if "-qt-user-state" not in style_val:
+                        if style_val and not style_val.endswith(';'):
+                            style_val += ';'
+                        style_val += f' -qt-user-state:{state};'
+                        attrs = re.sub(r'style="[^"]*"', f'style="{style_val}"', attrs)
+                else:
+                    attrs = f'{attrs} style="-qt-user-state:{state};"' if attrs else f' style="-qt-user-state:{state};"'
+                return attrs
+
+            def _replace_heading(match: re.Match) -> str:
+                level = int(match.group('level'))
+                attrs = match.group('attrs') or ''
+                content = match.group('content')
+                state = heading_states.get(level)
+                attrs = _inject_state(attrs, state)
+                return f'<h{level}{attrs}>{audio_tag}{content}</h{level}>'
+
+            # Keep HTML headers; inject user-state + audio tag if available.
+            html_body_answer = htag_match.sub(_replace_heading, html_body_answer)
             
             answer += self.empty_p
             if two_part_case:
@@ -321,7 +353,10 @@ class GeminiGeneration(QRunnable):
             # Fallback: return raw HTML if model processing fails.
             G.error_exception(e, e.__traceback__)
             # If it was a two-part case, return both parts concatenated, otherwise just the current part
-            self.callback_fn(step, html_part + (parts[step + 1] if two_part_case else ''))
+            fallback = html_part
+            if two_part_case and step + 1 < len(parts):
+                fallback += parts[step + 1]
+            self.callback_fn(step, fallback)
             
         self.done(self.name)
         

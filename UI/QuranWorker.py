@@ -3,7 +3,7 @@ import math
 import win32api
 import re
 
-from PyQt6.QtSql import QSqlDatabase
+from PyQt6.QtSql import QSqlDatabase, QSqlQuery
 from PyQt6.QtWidgets import *
 from PyQt6.QtGui import *
 from PyQt6.QtCore import *
@@ -161,7 +161,10 @@ class QuranQuote(QDialog):
             :return: the surat's number
             """
             with G.SQLConnection('quran.db') as db:
-                q = db.exec(f"SELECT * FROM surats WHERE Name LIKE '%{text}%'")
+                q = QSqlQuery(db)
+                q.prepare("SELECT * FROM surats WHERE Name LIKE ?")
+                q.addBindValue(f"%{text}%")
+                q.exec()
 
                 # getting the first result
                 q.next()

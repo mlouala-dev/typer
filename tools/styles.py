@@ -22,6 +22,8 @@ class TyperStyle:
     id = 0
     # Optional list of valid child style names for structural constraints.
     children = []
+    # Optional heading level for HTML <h1>-<h6> blocks (0 = not a heading).
+    heading_level = 0
 
     def applyStyle(self, *args):
         """
@@ -38,6 +40,15 @@ class TyperStyle:
         *args:
             One of the supported input forms described above.
         """
+        def _reset_heading_level(block_format: QTextBlockFormat):
+            """
+            Ensure heading level is cleared before applying a style.
+
+            This prevents heading tags from leaking onto non-heading styles.
+            """
+            if hasattr(block_format, "setHeadingLevel"):
+                block_format.setHeadingLevel(0)
+
         # Forward to the subclass apply() based on argument type and
         # re-apply the mutated formats back to the source.
         if len(args) == 1:
@@ -46,6 +57,7 @@ class TyperStyle:
                 # Cursor: apply based on cursor's current block and char format.
                 block_format = tc.blockFormat()
                 char_format = tc.blockCharFormat()
+                _reset_heading_level(block_format)
                 self.apply(block_format, char_format)
                 tc.setBlockFormat(block_format)
                 tc.setBlockCharFormat(char_format)
@@ -55,13 +67,16 @@ class TyperStyle:
                 cursor = QTextCursor(tc)
                 block_format = tc.blockFormat()
                 char_format = tc.charFormat()
+                _reset_heading_level(block_format)
                 self.apply(block_format, char_format)
                 cursor.setBlockFormat(block_format)
                 cursor.setBlockCharFormat(char_format)
 
         # Two args implies (QTextBlockFormat, QTextCharFormat).
         elif len(args) == 2:
-            self.apply(*args)
+            block_format, char_format = args
+            _reset_heading_level(block_format)
+            self.apply(block_format, char_format)
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
         """
@@ -108,6 +123,13 @@ class TyperStyle:
         bool
             ``True`` if the block's ``userState`` matches this style's id.
         """
+        if self.heading_level:
+            try:
+                if block.blockFormat().headingLevel() != self.heading_level:
+                    return False
+            except AttributeError:
+                # headingLevel not supported; fall back to userState only.
+                pass
         return self.id == block.userState()
 
     def __eq__(self, other):
@@ -127,11 +149,13 @@ class Header(TyperStyle):
     Heading style mapped to the Alt+1 shortcut.
     """
     id = 1
+    heading_level = 1
     children = ['Title', 'SubTitle']
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
         # Centered, bold, large header.
         block.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        block.setHeadingLevel(1)
 
         f = textchar.font()
         f.setBold(True)
@@ -146,11 +170,13 @@ class Title(TyperStyle):
     Title style mapped to the Alt+2 shortcut.
     """
     id = 2
+    heading_level = 2
     children = ['Subtitle']
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
         # Left-aligned, bold + italic title.
         block.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        block.setHeadingLevel(2)
 
         f = textchar.font()
         f.setBold(True)
@@ -166,10 +192,12 @@ class Subtitle(TyperStyle):
     Subtitle style mapped to the Alt+3 shortcut.
     """
     id = 3
+    heading_level = 3
 
     def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
         # Left-aligned, bold subtitle.
         block.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        block.setHeadingLevel(3)
 
         f = textchar.font()
         f.setBold(True)
@@ -177,6 +205,26 @@ class Subtitle(TyperStyle):
         f.setUnderline(False)
         textchar.setFont(f)
         textchar.setFontPointSize(17.0)
+
+
+class Heading4(TyperStyle):
+    """
+    Heading 4 style mapped to the Alt+4 shortcut.
+    """
+    id = 4
+    heading_level = 4
+
+    def apply(self, block: QTextBlockFormat, textchar: QTextCharFormat):
+        # Left-aligned, bold, smaller heading.
+        block.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        block.setHeadingLevel(4)
+
+        f = textchar.font()
+        f.setBold(True)
+        f.setItalic(False)
+        f.setUnderline(False)
+        textchar.setFont(f)
+        textchar.setFontPointSize(15.0)
 
 
 class SuratAR(TyperStyle):
@@ -347,6 +395,7 @@ class Styles:
     Header = Header()
     Title = Title()
     Subtitle = Subtitle()
+    Heading4 = Heading4()
     SuratAR = SuratAR()
     SuratFR = SuratFR()
     SuratOrnament = SuratOrnament()

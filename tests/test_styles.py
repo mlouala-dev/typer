@@ -88,6 +88,10 @@ def test_matching_props_and_eq(qapp):
     block = cursor.block()
 
     block.setUserState(styles.Styles.Title.id)
+    block_format = block.blockFormat()
+    if hasattr(block_format, "setHeadingLevel"):
+        block_format.setHeadingLevel(styles.Styles.Title.heading_level)
+        cursor.setBlockFormat(block_format)
     assert styles.Styles.Title.matching_props(block) is True
     assert styles.Styles.Title == block
     assert styles.Styles.Header.matching_props(block) is False

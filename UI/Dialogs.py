@@ -3252,10 +3252,11 @@ class TahsinProcess(QRunnable):
                     self.signals.append.emit(result[o_start:o_end], tpe, i_start, i_end)
 
         # Cache the result for identical future requests.
-        while TahsinMutex.tryLock():
+        TahsinMutex.lock()
+        try:
             TahsinMemory[self.text] = result
-
-        TahsinMutex.unlock()
+        finally:
+            TahsinMutex.unlock()
 
         self.signals.finished.emit()
         self.done(self.name)
@@ -3290,8 +3291,13 @@ Do NOT comment your answer
         Execute the LLM call, stream updates, and finalize diffs.
         """
         # Reuse cached output to avoid duplicate LLM calls.
-        if self.text in TahsinMemory:
-            self.finalize(TahsinMemory[self.text])
+        TahsinMutex.lock()
+        try:
+            cached = TahsinMemory.get(self.text)
+        finally:
+            TahsinMutex.unlock()
+        if cached is not None:
+            self.finalize(cached)
             return
 
         # Stream a response so we can update progress as tokens arrive.
@@ -3315,7 +3321,8 @@ Do NOT comment your answer
 
             # Progress is proportional to output length vs input length.
             progress = max(0, len(result))
-            progress /= len(self.text)
+            denom = max(1, len(self.text))
+            progress /= denom
             self.signals.progress.emit(int(progress * 100))
 
             # Allow cooperative cancellation.
@@ -3562,8 +3569,12 @@ class TahsinBlock(QWidget):
         """Retry processing with a higher temperature and reset caches."""
         next_temperature = self.temperature + float(S.GLOBAL.tahsin.General['temperature_inc'])
 
-        if self.text in TahsinMemory:
-            TahsinMemory.pop(self.text)
+        TahsinMutex.lock()
+        try:
+            if self.text in TahsinMemory:
+                TahsinMemory.pop(self.text)
+        finally:
+            TahsinMutex.unlock()
 
         if next_temperature <= 1.0:
             self.temperature = next_temperature

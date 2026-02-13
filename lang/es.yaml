@@ -151,6 +151,8 @@ strings:
   typer.dialog.bad_data_body: "<b>Datos inconsistentes</b>, el archivo no está conectado a su referencia pero hay más de una página llena, todos los datos se añadirán a la primera página."
   typer.dialog.changes_not_saved_title: "Typer - cambios no guardados"
   typer.dialog.changes_not_saved_body: "<b>Cambios no guardados</b>, ¿continuar?"
+  typer.dialog.migration_title: 'Typer - Project migration'
+  typer.dialog.migration_body: 'This project was created with version {from_version}. It will be migrated to {to_version}. Consider backing up the file before continuing.'
   typer.dialog.export_html_title: "Exportar a HTML"
   typer.dialog.html_name_filter: "Archivos HTML (*.html)"
   typer.dialog.typer_files_filter: "Archivos Typer (*.{ext});;Todos los archivos (*.*)"

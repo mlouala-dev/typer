@@ -884,6 +884,7 @@ class _StubStyles(types.ModuleType):
             Header="header",
             Title="title",
             Subtitle="subtitle",
+            Heading4="heading4",
         )
 
 

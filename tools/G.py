@@ -161,7 +161,16 @@ def appdata_path(file: str = '') -> str:
     """
     Return the absolute path to the Local AppData folder for Typer.
     """
-    return join(os.getenv('LOCALAPPDATA'), 'Typer', file)
+    base = os.getenv('LOCALAPPDATA')
+    if not base:
+        # Fallbacks for non-standard environments.
+        home = Path.home()
+        candidate = home / 'AppData' / 'Local'
+        if candidate.is_dir():
+            base = str(candidate)
+        else:
+            base = str(home / '.local' / 'share')
+    return join(base, 'Typer', file)
 
 
 def lang_path(file: str = '') -> str:
@@ -473,22 +482,38 @@ def get_audio_inputs():
     Returns a mapping of device name to metadata such as id, channels,
     and default sample rate.
     """
-    pa = pyaudio.PyAudio()
-    devices = []
+    pa = None
+    try:
+        pa = pyaudio.PyAudio()
+        devices = []
 
-    for a in range(pa.get_device_count()):
-        devices.append(pa.get_device_info_by_index(a))
+        for a in range(pa.get_device_count()):
+            devices.append(pa.get_device_info_by_index(a))
 
-    # Use the lowest host API index as a proxy for "best" / default.
-    max_api = min([d['hostApi'] for d in devices])
+        if not devices:
+            return {}
 
-    filtered_devices = filter(lambda x: x['hostApi'] == max_api and x['maxInputChannels'] != 0, devices)
+        # Use the lowest host API index as a proxy for "best" / default.
+        max_api = min([d['hostApi'] for d in devices])
 
-    return {d['name']: {
-        'id': d['index'],
-        'channels': d['maxInputChannels'],
-        'sample': d['defaultSampleRate']
-    } for d in filtered_devices}
+        filtered_devices = filter(
+            lambda x: x['hostApi'] == max_api and x['maxInputChannels'] != 0,
+            devices
+        )
+
+        return {d['name']: {
+            'id': d['index'],
+            'channels': d['maxInputChannels'],
+            'sample': d['defaultSampleRate']
+        } for d in filtered_devices}
+    except Exception:
+        return {}
+    finally:
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
 
 
 def is_host_reachable(ip: str, port=80):

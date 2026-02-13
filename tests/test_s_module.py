@@ -75,6 +75,7 @@ def _make_stub_modules(base_dir: Path, quran_db: Path, lexicon_db: Path, corpus_
     """Create stub tool modules with the minimum surface needed by tools.S."""
     g_mod = types.ModuleType("tools.G")
     g_mod.__debug_level__ = logging.INFO
+    g_mod.__ver__ = "0.0.0"
     g_mod.__ar_font__ = ""
     g_mod.__la_font__ = ""
     g_mod.__font_size__ = 14

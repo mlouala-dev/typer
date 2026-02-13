@@ -110,7 +110,7 @@ def test_run_simple_prompt_success(monkeypatch, qapp):
 
     assert results["args"][0] == 0
     html = results["args"][1]
-    assert "<h1>" in html or "font-size:17pt" in html
+    assert "<h1" in html or "font-size:17pt" in html
     assert 'class="emoji"' in html
 
 

@@ -19,7 +19,7 @@ from functools import partial
 from html.parser import HTMLParser
 import numpy as np
 
-from PyQt6.QtWidgets import QApplication, QStyleFactory
+from PyQt6.QtWidgets import QApplication, QStyleFactory, QMessageBox
 from PyQt6.QtGui import QPalette, QColor
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QThreadPool, QRunnable, QDir, QThread, QSemaphore, QMutex
 
@@ -1303,7 +1303,7 @@ class GlobalSettings(_Settings):
         'default_path': G.abs_path(),
         'update_default_path': True,
         'auto_load': False,
-        'audio_input_device': G.audio_input_devices_names[0],
+        'audio_input_device': G.audio_input_devices_names[0] if G.audio_input_devices_names else '',
         'audio_record_path': G.user_path('Music/.typer_records'),
         'audio_sample_rate': 16000,
         'minimum_word_length': 2,
@@ -1758,6 +1758,11 @@ class GlobalSettings(_Settings):
                 settings[key] = default_value
                 changed = True
 
+        audio_devices = G.audio_input_devices_names
+        if settings.get('audio_input_device') not in audio_devices:
+            settings['audio_input_device'] = audio_devices[0] if audio_devices else ''
+            changed = True
+
         if changed:
             self._yaml_write(settings)
 
@@ -1876,7 +1881,10 @@ class GlobalSettings(_Settings):
         self.text_toolbar_size = int(settings.get('text_toolbar_size', self.defaults['text_toolbar_size']))
 
         self.setAudioRecordPath(settings['audio_record_path'])
-        self.audio_input_device = settings['audio_input_device']
+        audio_device = settings.get('audio_input_device', '')
+        if audio_device not in G.audio_input_devices:
+            audio_device = G.audio_input_devices_names[0] if G.audio_input_devices_names else ''
+        self.audio_input_device = audio_device
         self.audio_sample_rate = settings['audio_sample_rate']
 
         self.minimum_word_length = int(settings['minimum_word_length'])
@@ -1923,6 +1931,7 @@ class LocalSettings(_Settings):
     Handles book pages, topics, PDF metadata, and visual state for a project file.
     """
     defaults = {
+        'version': G.__ver__,
         'pdf_name': '',
         'pdf_data': b'',
         'position': 0,
@@ -2433,6 +2442,7 @@ class LocalSettings(_Settings):
         self.PDF = None
 
         self._page = self.defaults['page']
+        self.version = self.defaults['version']
         self.pdf_name = self.defaults['pdf_name']
         self.pdf_data = self.defaults['pdf_data']
         self.position = self.defaults['position']
@@ -2458,6 +2468,151 @@ class LocalSettings(_Settings):
         )
 
         super(LocalSettings, self).__init__()
+
+    @staticmethod
+    def _parse_version(value: str) -> tuple[float, ...]:
+        """
+        Parse a version string into a comparable tuple of integers.
+        """
+        if not isinstance(value, str):
+            return (0,)
+        parts = re.findall(r'\d+\.\d+', value)
+        if not parts:
+            return (0,)
+        return tuple(float(p) for p in parts)
+
+    @classmethod
+    def _version_lt(cls, left: str, right: str) -> bool:
+        """
+        Compare version strings using numeric tuple comparison.
+        """
+        return cls._parse_version(left) < cls._parse_version(right)
+
+    def _get_db_version(self) -> str | None:
+        """
+        Read the stored version from the settings table, if present.
+        """
+        if not self.cursor:
+            return None
+        try:
+            row = self.cursor.execute(
+                "SELECT value FROM settings WHERE field=?",
+                ("version",),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not row:
+            return None
+        return row[0]
+
+    def _set_db_version(self, version: str) -> None:
+        """
+        Persist the given version to the settings table.
+        """
+        if not self.cursor:
+            return
+        try:
+            self.cursor.execute(
+                "UPDATE settings SET value=? WHERE field=?",
+                (version, "version"),
+            )
+            self.db.commit()
+            self.version = version
+        except sqlite3.OperationalError:
+            return
+
+    def _migrate_headings_to_html_tags(self) -> bool:
+        """
+        Convert legacy heading paragraphs into <h#> tags based on user-state.
+        """
+        try:
+            from tools.styles import Styles
+        except Exception:
+            # Fallback to default IDs if styles are unavailable.
+            class _Fallback:
+                Header = type("S", (), {"id": 1})
+                Title = type("S", (), {"id": 2})
+                Subtitle = type("S", (), {"id": 3})
+                Heading4 = type("S", (), {"id": 4})
+            Styles = _Fallback
+
+        state_to_level = {
+            Styles.Header.id: 1,
+            Styles.Title.id: 2,
+            Styles.Subtitle.id: 3,
+            Styles.Heading4.id: 4,
+        }
+
+        pattern = re.compile(
+            r'<p(?P<attrs>[^>]*-qt-user-state:(?P<state>\d+)\b[^>]*)>(?P<content>.*?)</p>',
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        changed = False
+        for page in self.BOOK:
+            content = self.BOOK[page].content
+
+            def _replace(match: re.Match) -> str:
+                state = int(match.group('state'))
+                level = state_to_level.get(state)
+                if not level:
+                    return match.group(0)
+                return f'<h{level}{match.group("attrs")}>{match.group("content")}</h{level}>'
+
+            migrated = pattern.sub(_replace, content)
+            if migrated != content:
+                self.BOOK[page] = migrated
+                changed = True
+
+        return changed
+
+    def _warn_migration_dialog(self, from_version: str) -> None:
+        """
+        Warn the user when a project needs migration.
+        """
+        if QApplication.instance() is None:
+            return
+
+        tr = getattr(G, "tr", None)
+        safe_from = from_version or "unknown"
+
+        if tr:
+            title = tr("typer.dialog.migration_title")
+            body = tr(
+                "typer.dialog.migration_body",
+                from_version=safe_from,
+                to_version=G.__ver__,
+            )
+        else:
+            title = "Typer - Project migration"
+            body = (
+                f"This project was created with version {safe_from}. "
+                f"It will be migrated to {G.__ver__}. "
+                "Consider backing up the file before continuing."
+            )
+
+        try:
+            QMessageBox.warning(
+                None,
+                title,
+                body,
+                defaultButton=QMessageBox.StandardButton.Ok,
+            )
+        except Exception:
+            return
+
+    def _migrate_to_current(self, from_version: str) -> None:
+        """
+        Run migrations required to upgrade a document to the current version.
+        """
+        self._warn_migration_dialog(from_version)
+        changed = self._migrate_headings_to_html_tags()
+
+        # Persist changes and update version marker.
+        if changed:
+            self.BOOK.saveAllPage()
+
+        self._set_db_version(G.__ver__)
 
     @property
     def page(self):
@@ -2513,6 +2668,7 @@ class LocalSettings(_Settings):
 
         self.db.commit()
         self.buildCoreSettings()
+        self._set_db_version(G.__ver__)
 
         self.BOOK = LocalSettings.Book(self.db, self.cursor)
 
@@ -2537,12 +2693,14 @@ class LocalSettings(_Settings):
             self.TOPICS.addTopic(name, domain, int(page))
 
         self.step.emit(65, f'Loading core settings')
+        stored_version = self._get_db_version()
         settings = self.loadCoreSettings()
 
         self.position = settings['position']
         self._page = settings['page']
         self.pdf_name = settings['pdf_name']
         self.connected = bool(settings['connected'])
+        self.version = settings.get('version', '')
 
         if len(settings['pdf_data']):
             self.step.emit(80, f'Unpacking PDF...')
@@ -2632,6 +2790,11 @@ class LocalSettings(_Settings):
             settings['viewer_h']
         )
 
+        file_version = stored_version if stored_version is not None else self.version
+        if self._version_lt(str(file_version or ''), str(G.__ver__)):
+            self.step.emit(75, 'Migrating document to current version')
+            self._migrate_to_current(str(file_version or ''))
+
         self.step.emit(100, f'"{self.filename}" loaded')
 
     @G.log
@@ -2647,7 +2810,8 @@ class LocalSettings(_Settings):
                                 [
                                     (self.position, 'position'),
                                     (self.page, 'page'),
-                                    (int(self.connected), 'connected')
+                                    (int(self.connected), 'connected'),
+                                    (self.version, 'version'),
                                 ])
 
         self.db.commit()
@@ -2743,10 +2907,18 @@ class LocalSettings(_Settings):
         """
         Write raw PDF bytes to a temporary file and return its path.
         """
-        fp = tempfile.mktemp()
-
-        with open(fp, 'wb') as f:
-            f.write(data)
+        fd, fp = tempfile.mkstemp(prefix='typer_pdf_', suffix='.pdf')
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+        except Exception:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+            if os.path.isfile(fp):
+                os.remove(fp)
+            raise
 
         return fp
 

@@ -151,6 +151,8 @@ strings:
   typer.dialog.bad_data_body: "<b>بيانات غير متسقة</b>، الملف غير متصل بمرجعه لكن أكثر من صفحة ممتلئة، ستُضاف كل البيانات إلى الصفحة الأولى."
   typer.dialog.changes_not_saved_title: "Typer - تغييرات غير محفوظة"
   typer.dialog.changes_not_saved_body: "<b>تغييرات غير محفوظة</b>، المتابعة؟"
+  typer.dialog.migration_title: 'Typer - Project migration'
+  typer.dialog.migration_body: 'This project was created with version {from_version}. It will be migrated to {to_version}. Consider backing up the file before continuing.'
   typer.dialog.export_html_title: "تصدير إلى HTML"
   typer.dialog.html_name_filter: "ملفات HTML (*.html)"
   typer.dialog.typer_files_filter: "ملفات Typer (*.{ext});;كل الملفات (*.*)"
