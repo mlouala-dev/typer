@@ -30,14 +30,13 @@ class SplashScreen(QWidget):
     A Splash screen widget to display loading progress.
 
     This splash screen is displayed at the startup of the application to show the loading progress.
-    It is a frameless window containing a background image, a title with the application version,
-    a custom styled progress bar, and a message label for current status.
+    It is a frameless window with the application version and current startup status.
     """
     def __init__(self, parent=None, title=''):
         """
         Initializes the splash screen.
 
-        Sets up the UI geometry, background pixmap, and progress indicators.
+        Sets up the UI geometry and progress indicators.
 
         Args:
             parent (QWidget, optional): The parent widget. Defaults to None.
@@ -45,41 +44,22 @@ class SplashScreen(QWidget):
         """
         super(SplashScreen, self).__init__(parent)
         self.setWindowFlags(Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint)
-        # Create background label with image
-        bg = QLabel(self)
-        pix = G.pixmap("typer:splash_screen.jpg", 350)
-        bg.setPixmap(pix)
-        bg.setGeometry(0, 0, pix.width(), pix.height())
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 22, 26, 22)
+        layout.setSpacing(14)
+        self.title = QLabel(f'{G.__app__} {title.strip()}', self)
+        self.message = QLabel(parent=self)
+        layout.addWidget(self.title)
+        layout.addWidget(self.message)
 
-        # a label displaying the current version / variant of the app
-        # we force parent since we set the geometry manually
-        self.title = QLabel(title, parent=self)
-        self.title.setGeometry(260, 30, 500, 30)
-        self.title.setStyleSheet("color:#ccc;")
-
-        # Custom styled progress bar
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setGeometry(0, 385, 700, 6)
-        self.progress_bar.setStyleSheet("""QProgressBar:horizontal {
-background: white;
-}
-QProgressBar::chunk:horizontal {
-background: qlineargradient(x1: 0, y1: 0.5, x2: 1, y2: 0.5, stop: 0 #0054AA, stop: 1 #00B2FF);
-}""")
-
-        self.message = QLabel("Initializing...", parent=self)
-        self.message.setGeometry(20, 300, 700, 30)
-        self.message.setStyleSheet("color:black;")
+        self.progress_bar.setFixedHeight(6)
+        layout.addWidget(self.progress_bar)
 
         self.propagateFont()
-        # Center the splash screen on the primary screen
-        self.setGeometry(
-            QApplication.primaryScreen().size().width() // 2 - pix.width() // 2,
-            QApplication.primaryScreen().size().height() // 2 - pix.height() // 2,
-            pix.width(),
-            pix.height()
-        )
+        self.setFixedSize(460, 130)
+        self.move(QApplication.primaryScreen().availableGeometry().center() - self.rect().center())
 
     def propagateFont(self):
         """

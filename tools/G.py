@@ -20,14 +20,16 @@ import logging
 import traceback
 import pyaudio
 import socket
+import sqlite3
 from sys import argv
 from os.path import dirname, join, splitext
 from pathlib import Path
 from functools import wraps
 
-from PyQt6.QtGui import QPixmap, QFont, QIcon, QAction, QKeySequence
+from PyQt6.QtGui import QPixmap, QFont, QIcon, QAction, QKeySequence, QPainter, QPalette
 from PyQt6.QtCore import Qt
 from PyQt6.QtSql import QSqlDatabase
+from PyQt6.QtWidgets import QApplication, QStyle
 
 # The application's core settings
 __app__ = 'Typer'  # name
@@ -118,7 +120,7 @@ def _resolve_app_root() -> str:
     # Primary: the running script directory (works for normal app runs).
     try:
         primary = Path(argv[0]).resolve().parent
-        if (primary / 'rsc').is_dir():
+        if (primary / 'lang' / 'en.yaml').is_file():
             return str(primary)
     except Exception:
         pass
@@ -126,7 +128,7 @@ def _resolve_app_root() -> str:
     # Fallback: repository root (parent of this file's directory).
     try:
         fallback = Path(__file__).resolve().parents[1]
-        if (fallback / 'rsc').is_dir():
+        if (fallback / 'lang' / 'en.yaml').is_file():
             return str(fallback)
     except Exception:
         pass
@@ -200,6 +202,27 @@ def rsc_path(file: str) -> str:
     :param file: resource's name or path relative to rsc/.
     """
     return abs_path(f'rsc/{file}')
+
+
+def open_data(path: str, schema: dict[str, tuple[str, ...]]) -> sqlite3.Connection | None:
+    """Open an optional SQLite dataset when its required tables and columns are present."""
+    location = Path(path)
+    if not location.is_file():
+        return None
+
+    connection = None
+    try:
+        connection = sqlite3.connect(location.resolve().as_uri() + '?mode=ro', uri=True)
+        for table, columns in schema.items():
+            available = {row[1].casefold() for row in connection.execute(f'PRAGMA table_info("{table}")')}
+            if not available or any(column.casefold() not in available for column in columns):
+                raise sqlite3.DatabaseError(f'Missing expected schema for {table}')
+        return connection
+    except sqlite3.Error:
+        if connection is not None:
+            connection.close()
+        warning(f'Could not open optional dataset {location.name}. Check its format and permissions.')
+        return None
 
 
 def _parse_lang_scalar(value: str):
@@ -389,21 +412,64 @@ def pixmap(name: str, size: int = 32) -> QPixmap:
     """
     # Load the pixmap as-is; name may contain a Qt resource prefix.
     res = QPixmap(name)
+    if res.isNull() and name.startswith('icons:'):
+        return icon(Path(name.removeprefix('icons:')).stem).pixmap(size, size)
+    if res.isNull():
+        return res
+    return res.scaledToHeight(size, Qt.TransformationMode.SmoothTransformation)
 
-    # Rescale while keeping aspect ratio.
-    res = res.scaledToHeight(size, Qt.TransformationMode.SmoothTransformation)
 
-    return res
+def icon(name: str, action: str = '') -> QIcon:
+    """Return a local icon or a Qt fallback for the action it represents."""
+    if QApplication.instance() is None:
+        return QIcon()
+    image = QPixmap(f'icons:{name}.png') if name else QPixmap()
+    if not image.isNull():
+        return QIcon(image)
 
+    standard = QStyle.StandardPixmap
+    standard_icons = {
+        'new': standard.SP_FileIcon, 'open': standard.SP_DialogOpenButton,
+        'save': standard.SP_DialogSaveButton, 'saveas': standard.SP_DriveHDIcon,
+        'ref': standard.SP_FileLinkIcon, 'viewer': standard.SP_DesktopIcon,
+        'navigator': standard.SP_DirOpenIcon, 'bookmark': standard.SP_FileDialogDetailedView,
+        'settings': standard.SP_FileDialogContentsView, 'book_jumper': standard.SP_ArrowRight,
+        'Warning-Triangle': standard.SP_MessageBoxWarning, 'Check-Square': standard.SP_DialogApplyButton,
+        'Link-Chain': standard.SP_FileLinkIcon, 'Threat-Document': standard.SP_BrowserReload,
+        'Arrow-Reload-Horizontal-1': standard.SP_BrowserReload,
+        'Arrow-Reload-Horizontal-2': standard.SP_BrowserReload,
+        'Arrow-Up-Dashed-Square': standard.SP_ArrowUp,
+    }
+    key = action or name.partition('--')[0]
+    if key in standard_icons:
+        return QApplication.style().standardIcon(standard_icons[key])
 
-def icon(name: str) -> QIcon:
-    """
-    Return a QIcon from the icons resource collection.
-
-    :param name: icon base name without extension.
-    """
-    # Icons are stored in the Qt resource collection under "icons:".
-    return QIcon(f'icons:{name}.png')
+    labels = {
+        'find': '⌕', 'quran_search': 'Q', 'quran_insert': 'Q+', 'hadith_search': 'H',
+        'listen': '●', 'note': '✎', 'tahsin': 'Aa', 'pdf': 'PDF', 'html': '</>',
+        'bold': 'B', 'italic': 'I', 'underline': 'U', 'strike': 'S', 'clear_format': 'Tx',
+        'h1': 'H1', 'h2': 'H2', 'h3': 'H3', 'h4': 'H4',
+        'aleft': '≡‹', 'acenter': '≡', 'aright': '›≡', 'ajustify': '▤',
+        'indent': '→', 'outdent': '←', 'list_bullet': '•☰', 'list_number': '1☰',
+        'zoom_in': '+', 'zoom_out': '−', 'zoom_reset': '1:1',
+    }
+    label = labels.get(action)
+    if label is None:
+        return QIcon()
+    image = QPixmap(32, 32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    font = QFont(QApplication.font())
+    font.setPixelSize(13 if len(label) >= 3 else 17)
+    font.setBold(action == 'bold')
+    font.setItalic(action == 'italic')
+    font.setUnderline(action == 'underline')
+    font.setStrikeOut(action == 'strike')
+    painter.setFont(font)
+    painter.setPen(QApplication.palette().color(QPalette.ColorRole.ButtonText))
+    painter.drawText(image.rect(), Qt.AlignmentFlag.AlignCenter, label)
+    painter.end()
+    return QIcon(image)
 
 
 def get_steps(length: int, maximum=100):
@@ -464,12 +530,15 @@ def new_connection(db: str = None) -> QSqlDatabase:
     """
 
     connection = QSqlDatabase.addDatabase("QSQLITE")
-    connection.setConnectOptions('QSQLITE_ENABLE_REGEXP')
+    options = ['QSQLITE_ENABLE_REGEXP']
 
     # if specified open the file
     if db is not None:
         connection.setDatabaseName(db)
+        if Path(db).resolve().parent == Path(rsc_path('')).resolve():
+            options.append('QSQLITE_OPEN_READONLY')
 
+    connection.setConnectOptions(';'.join(options))
     return connection
 
 
@@ -578,7 +647,7 @@ class Shortcut(QAction):
         self.setText(self.hint)
         self.setObjectName(self.name)
 
-        self.setIcon(QIcon(pixmap(f'icons:{self.icon_name}', 20)))
+        self.setIcon(icon(self.icon_name, self.name))
 
         self.setEnabled(self.default_state)
         self._registered = True

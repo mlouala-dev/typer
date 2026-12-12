@@ -27,7 +27,7 @@ from UI.Components import StatusBar, Summary, MainToolbar, SplashScreen, TextToo
 
 from tools import G, PDF, Audio, S, T
 from tools.styles import Styles
-from tools.AI import GeminiGeneration
+from tools.AI import GeminiGeneration, gemini_api_key
 
 # Exception catch for Qt
 
@@ -88,7 +88,8 @@ class TyperWIN(QMainWindow):
 
         self.winId()
 
-        self.setWindowIcon(QIcon("typer:ico.png"))
+        window_icon = QPixmap("typer:ico.png")
+        self.setWindowIcon(QIcon(window_icon) if not window_icon.isNull() else G.icon('', 'new'))
         self.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, True)
         # self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -158,7 +159,7 @@ class TyperWIN(QMainWindow):
 
         _splash.progress(50, G.tr('typer.splash.loading_quran_search'))
         self.quran_search = QuranWorker.QuranSearch(self)
-        G.SHORTCUT['quran_search'].register(self, self.quran_search.show)
+        G.SHORTCUT['quran_search'].register(self, self.quranSearchDialog)
 
         self.font_propagate.extend([
             self.hadith_dialog.propagateFont,
@@ -206,6 +207,7 @@ class TyperWIN(QMainWindow):
         G.SHORTCUT['saveas'].register(self, self.saveAsProject)
         G.SHORTCUT['ref'].register(self, self.loadReferenceDialog)
         G.SHORTCUT['listen'].register(self, self.recordAudio)
+        G.SHORTCUT['listen'].setEnabled(bool(G.audio_input_devices_names))
         G.SHORTCUT['note'].register(self, self.typer.insertNote)
         G.SHORTCUT['pdf'].register(self, self.exportPDFDialog)
         G.SHORTCUT['html'].register(self, self.exportHTMLDialog)
@@ -261,6 +263,7 @@ class TyperWIN(QMainWindow):
         _splash.progress(75, G.tr('typer.splash.loading_global_settings'))
         S.GLOBAL.loaded.connect(self.refreshUI)
         S.GLOBAL.loadSettings()
+        self.typer.grammar_manager.apply_settings()
         S.GLOBAL.step.connect(self.statusbar.updateStatus)
         S.LOCAL.step.connect(self.statusbar.updateStatus)
         S.POOL.state.connect(self.statusbar.loadingState)
@@ -278,12 +281,13 @@ class TyperWIN(QMainWindow):
         # additional books data (for other variants)
         _splash.progress(85, G.tr('typer.splash.loading_quran_db'))
 
-        with G.SQLConnection('quran.db') as db:
-            self.quran_quote.init_db(db)
-            _splash.progress(95, G.tr('typer.splash.init_quran_widget'))
+        if S.GLOBAL.QURAN.available:
+            with G.SQLConnection(G.rsc_path('quran.db')) as db:
+                self.quran_quote.init_db(db)
+                _splash.progress(95, G.tr('typer.splash.init_quran_widget'))
 
         _splash.progress(95, G.tr('typer.splash.quran_loaded'))
-        if S.GLOBAL.audio_input_device not in G.audio_input_devices_names:
+        if G.audio_input_devices_names and S.GLOBAL.audio_input_device not in G.audio_input_devices_names:
             QMessageBox.critical(
                 None,
                 G.tr('typer.error.device_not_found_title'),
@@ -344,7 +348,8 @@ class TyperWIN(QMainWindow):
         self.show()
         self.typer.setFocus()
 
-        S.POOL.start(S.GLOBAL.AUDIOMAP)
+        if S.GLOBAL.AUDIOMAP is not None:
+            S.POOL.start(S.GLOBAL.AUDIOMAP)
 
         if S.GLOBAL.auto_load and len(S.GLOBAL.last_file):
             self.openProject(S.GLOBAL.last_file)
@@ -565,23 +570,27 @@ class TyperWIN(QMainWindow):
             v (int|str): Verse number (unused directly if cmd is provided).
             cmd (str, optional): A string in "surat:verse" format. Defaults to ''.
         """
-        with G.SQLConnection("quran.db") as db:
-            # if the 'cmd' option isn't specified
-            if cmd != '':
+        if not S.GLOBAL.QURAN.available:
+            self.showMissingDataset('quran.db')
+            return
+
+        try:
+            if cmd:
                 s, v = cmd.split(':')
+            surat, verse = int(s), int(v)
+        except (TypeError, ValueError):
+            return
 
-            # we get the page where the ayat is in the Quran
-            # FIXME: need adjustment, database is inaccurate
-            q = db.exec(f"SELECT page FROM pages WHERE surat={s} AND verse>={v}")
-            q.next()
-            page = q.value(0) + 1
-
-            # load PDF's page
-            self.viewer.load_page(page)
-
-            # if the PDF is "connected" then update the current document
-            if S.LOCAL.connected:
-                S.LOCAL.page = page
+        entry = S.GLOBAL.QURAN.db.execute(
+            'SELECT page FROM pages WHERE surat=? AND verse>=? ORDER BY verse LIMIT 1',
+            (surat, verse),
+        ).fetchone()
+        if entry is None:
+            return
+        page = entry[0] + 1
+        self.viewer.load_page(page)
+        if S.LOCAL.connected:
+            S.LOCAL.page = page
 
     def loadReferenceDialog(self):
         """
@@ -942,6 +951,9 @@ class TyperWIN(QMainWindow):
         into the text editor.
         """
 
+        if not self.recording and S.GLOBAL.audio_input_device not in G.audio_input_devices:
+            return
+
         # if the current file is saved and
         if not self.recording:
             if len(S.LOCAL.filename):
@@ -1062,7 +1074,7 @@ class TyperWIN(QMainWindow):
                     content = S.LOCAL.BOOK[page].body
                     content = re.sub('<img.*?>', '', content)
                     content = content.replace('text-indent:10px;', '')
-                    content = re.sub(r'-qt-block-indent:(?P<val>\d+);', 'text-indent: \g<val>0px;', content)
+                    content = re.sub(r'-qt-block-indent:(?P<val>\d+);', r'text-indent: \g<val>0px;', content)
                     f.write(f'{content}\n')
                     p += s
 
@@ -1080,6 +1092,9 @@ class TyperWIN(QMainWindow):
 
         If text is selected in the editor, it automatically searches for it in the lexicon.
         """
+        if not S.GLOBAL.LEXICON.available:
+            self.showMissingDataset('lexicon.db')
+            return
         sel = self.typer.textCursor().selectedText()
         if len(sel):
             self.lexicon.search(T.Arabic.clean(sel))
@@ -1092,6 +1107,9 @@ class TyperWIN(QMainWindow):
 
         If text is selected, it pre-fills the search field.
         """
+        if not self.hadith_dialog.available:
+            self.showMissingDataset('hadith.db')
+            return
         sel = self.typer.textCursor().selectedText()
         if len(sel):
             self.hadith_dialog.search_field.setText(T.Arabic.clean(sel))
@@ -1104,10 +1122,19 @@ class TyperWIN(QMainWindow):
         Opens the Quran quote/insert dialog.
         """
 
-        # making sure the quran db is connected
-        with G.SQLConnection('quran.db') as db:
-            self.quran_quote.show()
-            self.quran_quote.init_db(db)
+        if not S.GLOBAL.QURAN.available:
+            self.showMissingDataset('quran.db')
+            return
+        self.quran_quote.show()
+
+    def quranSearchDialog(self):
+        if not S.GLOBAL.QURAN.available:
+            self.showMissingDataset('quran.db')
+            return
+        self.quran_search.show()
+
+    def showMissingDataset(self, name: str):
+        self.statusBar().showMessage(G.tr('typer.error.dataset_unavailable', name=name), 10000)
 
     def toggleWidgetDisplay(self, widget: QWidget):
         """
@@ -1574,7 +1601,9 @@ class TyperWIN(QMainWindow):
             self.jumper.show()
 
         elif modifiers == Qt.KeyboardModifier.AltModifier and e.key() == Qt.Key.Key_F:
-            print("AI processing...")
+            if not gemini_api_key():
+                QMessageBox.information(self, 'Gemini', G.tr('typer.error.gemini_key_missing'))
+                return
             raw_html = T.HTML.extractTextFragment(self.typer.textCursor().selection().toHtml())
             parts = GeminiGeneration.hadith_html_splitter.split(raw_html)
             self.AI_Generation = ['' for p in parts]
@@ -1734,7 +1763,9 @@ if __name__ == "__main__":
         if font not in QFontDatabase.families():
             G.warning(f'"{font}" font unavailable, loading from resource folder')
             # if not we load the ttf resource file
-            QFontDatabase.addApplicationFont(G.rsc(f'{font}.ttf'))
+            path = G.rsc(f'{font}.ttf')
+            if os.path.isfile(path):
+                QFontDatabase.addApplicationFont(path)
 
         # we add the variants of the font if specified
 

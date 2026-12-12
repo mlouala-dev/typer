@@ -11,7 +11,6 @@ Quran/Hadith insertion, audio mapping, and context menu logic.
 import re
 import string
 import os
-import sqlite3
 import json
 import html
 from time import time, localtime, strftime
@@ -25,7 +24,7 @@ from PyQt6.QtCore import *
 from UI import QuranWorker
 from UI.Dialogs import Conjugate, DateTimePickerDialog
 from tools.styles import Styles, Styles_Shortcut, TyperStyle
-from tools import G, T, S, translitteration, Audio
+from tools import G, T, S, translitteration, Audio, Grammar
 
 
 class Typer(QTextEdit):
@@ -59,6 +58,13 @@ class Typer(QTextEdit):
         'raha': 'i',
         'rahuma': 'j',
         'rahum': 'k'
+    }
+    honorifics = {
+        'aas': 'عليه السلام',
+        'ra': 'رضي الله عنه',
+        'raha': 'رضي الله عنها',
+        'rahuma': 'رضي الله عنهما',
+        'rahum': 'رضي الله عنهم',
     }
 
     _alt_shortcut_keys = None
@@ -182,9 +188,13 @@ class Typer(QTextEdit):
                 child.setProperty('openExternalLinks', True)
 
         # preparing the Conjugate dialog
-        self.dictionary = sqlite3.connect(G.rsc_path("lang.db"))
-        self.cursor = self.dictionary.cursor()
-        self.D_conjugate = Conjugate(self._win, self.dictionary)
+        self.dictionary = G.open_data(G.rsc_path('lang.db'), {
+            'ref': ('id', 'field', 'value'),
+            'conjugaison': ('forme', 'source', 'head', 'mode', 'temps', 'id'),
+            'synonymes': ('entry', 'synonym'),
+        })
+        self.cursor = self.dictionary.cursor() if self.dictionary is not None else None
+        self.D_conjugate = Conjugate(self._win, self.dictionary) if self.dictionary is not None else None
 
         # will expand since the others have fixed widths
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -255,6 +265,9 @@ class Typer(QTextEdit):
 
         # applying a simple syntax highlighter
         self.W_syntaxHighlighter = TyperHighlighter(self, self.document())
+        self.grammar_manager = Grammar.GrammarManager(self.document(), self)
+        self.contentEdited.connect(self.grammar_manager.on_document_edit)
+        self.grammar_manager.updated.connect(self._on_grammar_updated)
 
         self.W_audioMap = TyperAudioMap(self)
         self.enableAudioMap()
@@ -728,7 +741,7 @@ class Typer(QTextEdit):
         if not l:
             if len(v):
                 # just adding a separator if ayat is inserted
-                self.insertHtml(f"<p><img src=':/ayat_separator_LD'></p><p>{res}</p>")
+                self.insertHtml(f"<p>• • •</p><p>{res}</p>")
 
                 # before and after applied the "ayat" style
                 self.toggleFormat(Styles.Ayat)
@@ -756,7 +769,7 @@ class Typer(QTextEdit):
 
             # otherwise we insert a block of text and decorators for a new surat
             else:
-                self.insertHtml("<center><p><img src=':/surat_sep_0_LD'></p></center>")
+                self.insertHtml("<p align='center'>• • •</p>")
                 tc.insertBlock()
 
                 self.insertHtml(f"<center><p>{res}</p></center>")
@@ -764,14 +777,14 @@ class Typer(QTextEdit):
                 self.toggleFormat(Styles.SuratAR)
                 tc.insertBlock()
 
-                self.insertHtml("<center><p><img src=':/surat_sep_1_LD'></p></center>")
+                self.insertHtml("<p align='center'>•</p>")
                 tc.insertBlock()
 
                 self.insertHtml(f"<center><p>{QuranWorker.QuranQuote.surats[s].name} ({int(QuranWorker.QuranQuote.surats[s].order)})</p></center>")
                 self.toggleFormat(Styles.SuratFR)
                 tc.insertBlock()
 
-                self.insertHtml("<center><p><img src=':/surat_sep_2_LD'></p></center>")
+                self.insertHtml("<p align='center'>• • •</p>")
                 self.toggleFormat(Styles.SuratOrnament)
                 tc.insertBlock()
 
@@ -971,6 +984,14 @@ class Typer(QTextEdit):
         if blockNumber != self.currentBlock:
             self.blockSelectionChanged.emit(blockNumber)
             self.currentBlock = blockNumber
+
+    def _on_grammar_updated(self, block_number: int):
+        """
+        Refresh highlight for a single block after grammar analysis finishes.
+        """
+        block = self.document().findBlockByNumber(block_number)
+        if block.isValid():
+            self.W_syntaxHighlighter.rehighlightBlock(block)
 
     def alter(self, block_id, start, end, text, mode):
         """
@@ -1258,7 +1279,24 @@ class Typer(QTextEdit):
                 ),
                 uniq='grammar_note'
             )
-            self.W_syntaxHighlighter.rehighlight()
+
+    def ignoreGrammarRule(self, rule_id: str):
+        """
+        Persistently ignore a grammar rule by its identifier.
+        """
+        rule_id = str(rule_id or "").strip()
+        if not rule_id:
+            return
+        raw = str(getattr(S.GLOBAL, "grammar_ignored_rules", "") or "")
+        parts = [p.strip() for p in raw.replace("\n", ",").replace(";", ",").split(",") if p.strip()]
+        if rule_id in parts:
+            return
+        parts.append(rule_id)
+        S.GLOBAL.grammar_ignored_rules = ",".join(parts)
+        S.GLOBAL.saveSetting("grammar_ignored_rules")
+        if getattr(self, "grammar_manager", None):
+            self.grammar_manager.on_document_edit()
+        self.W_syntaxHighlighter.rehighlight()
 
     # OVERRIDES
 
@@ -1368,10 +1406,11 @@ class Typer(QTextEdit):
             elif lowered_text == "jj":
                 tc.insertText("ﷻ" + current_text)
 
-            # for the other case we need images... until we implement the ThanaaWaMadh font
-            else:
+            elif 'ThanaaWaMadh' in QFontDatabase.families():
                 # adding it as a HTML special font
                 tc.insertHtml(f'''<span style="font-family:'ThanaaWaMadh';">{self.ThanaaWaMadh[lowered_text]}</span><span style=" font-family:'{G.__la_font__}'; font-size:normal;">{current_text}</span>''')
+            else:
+                tc.insertText(self.honorifics[lowered_text] + current_text)
 
             # setting word to null
             self.word = ""
@@ -1794,15 +1833,17 @@ class Typer(QTextEdit):
         html_text = T.HTML.extractTextFragment(tc.selection().toHtml())
 
         p = tc.positionInBlock()
+        sel_start = tc.selectionStart()
+        sel_end = tc.selectionEnd()
         tc.select(tc.SelectionType.BlockUnderCursor)
-        block_text = tc.selectedText()
-        block_text = '.'.join([(s[0].lower() + s[1:]) if len(s) else '' for s in T.Regex.Predikt_hard_split.split(block_text)])
-        tokenized_block_text = [token for token in T.Regex.tokenize(block_text)]
 
         # getting the block
         c_block = self.cursorForPosition(pos)
         c_block.select(QTextCursor.SelectionType.BlockUnderCursor)
         block = c_block.block()
+        block_pos = block.position()
+        range_start = max(0, sel_start - block_pos)
+        range_end = max(0, sel_end - block_pos)
         html_block = T.HTML.extractTextFragment(c_block.selection().toHtml())
 
         if S.LOCAL.audio_map:
@@ -1958,59 +1999,39 @@ class Typer(QTextEdit):
             if cnt >= 1:
                 M_main.insertMenu(M_main.actions()[0], M_suggestions)
 
-        x1, x2, y, z = None, None, None, None
-        for i, x2, y, z in tokenized_block_text:
-            if (i + len(text)) >= p >= i:
-                break
-            x1 = x2
-
-        if S.GLOBAL.check_grammar:
-            # solutions = S.GLOBAL.CORPUS.solve(x1, x2, y, z)
-            solutions = None
-
-            if solutions:
+        if S.GLOBAL.check_grammar and getattr(self, "grammar_manager", None):
+            self.grammar_manager.issues_for_block(block, block.text())
+            issue = self.grammar_manager.issue_for_range(block.blockNumber(), range_start, range_end)
+            if not issue:
+                issue = self.grammar_manager.issue_at(block.blockNumber(), p)
+            if issue:
                 original_tc = self.cursorForPosition(pos)
                 original_tc.select(QTextCursor.SelectionType.WordUnderCursor)
 
                 M_grammar = QMenu(G.tr('editor.context.grammar_for', text=text), M_main)
                 M_grammar.setIcon(G.icon('Discount-Percent-Badge--Streamline-Core'))
 
-                if len(solutions['lemma']):
+                if issue.message:
+                    A_msg = QAction(issue.message, M_grammar)
+                    A_msg.setEnabled(False)
+                    M_grammar.addAction(A_msg)
                     M_grammar.addSeparator()
-                    self.insertItemsToMenu(
-                        [c for c in solutions['lemma']],
-                        original_tc,
-                        M_grammar
-                    )
 
-                if len(solutions['roles']):
-                    M_grammar.addSeparator()
-                    self.insertItemsToMenu(
-                        [c for c in solutions['roles']],
-                        original_tc,
-                        M_grammar
-                    )
+                if issue.replacements:
+                    self.insertItemsToMenu(issue.replacements, original_tc, M_grammar)
 
-                if len(solutions['ancestors']):
-                    M_grammar.addSeparator()
-                    self.insertItemsToMenu(
-                        [c for c in solutions['ancestors']],
-                        original_tc,
-                        M_grammar
-                    )
+                if issue.rule_id:
+                    if M_grammar.actions():
+                        M_grammar.addSeparator()
+                    A_ignore = QAction(G.tr('editor.context.ignore_grammar_rule', rule=issue.rule_id), M_grammar)
+                    A_ignore.setIcon(G.icon('Eye-Closed--Streamline-Core'))
+                    A_ignore.triggered.connect(lambda _checked=False, rid=issue.rule_id: self.ignoreGrammarRule(rid))
+                    M_grammar.addAction(A_ignore)
 
-                A_upvote_grammar = QAction(G.tr('editor.context.upvote_grammar'))
-                A_upvote_grammar.setIcon(G.icon('Waving-Hand--Streamline-Core'))
-                A_upvote_grammar.triggered.connect(partial(
-                    self.upvoteGrammar,
-                    S.GLOBAL.CORPUS.get_solution(x1, x2, y, z),
-                    block_text
-                ))
-                M_grammar.insertAction(M_grammar.actions()[0], A_upvote_grammar)
+                if M_grammar.actions():
+                    M_main.insertMenu(M_main.actions()[0], M_grammar)
 
-                M_main.insertMenu(M_main.actions()[0], M_grammar)
-
-        if checked:
+        if checked and self.cursor is not None:
             # adding synonyms suggestions
             M_synonyms = QMenu(G.tr('editor.context.synonyms_for', text=text), M_main)
             M_synonyms.setIcon(G.icon('Text-Square--Streamline-Core'))
@@ -2142,6 +2163,14 @@ class TyperHighlighter(QSyntaxHighlighter):
     grammar_format.setUnderlineColor(QColor(53, 135, 255))
     grammar_format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
 
+    grammar_style_format = QTextCharFormat()
+    grammar_style_format.setUnderlineColor(QColor(41, 173, 107))
+    grammar_style_format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+
+    grammar_info_format = QTextCharFormat()
+    grammar_info_format.setUnderlineColor(QColor(150, 150, 150))
+    grammar_info_format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.DotLine)
+
     def __init__(self, parent=None, *args):
         """
         Create a highlighter bound to the editor and document.
@@ -2152,6 +2181,50 @@ class TyperHighlighter(QSyntaxHighlighter):
         """
         self.typer = parent
         super(TyperHighlighter, self).__init__(*args)
+        self.applyGrammarStyles()
+
+    def applyGrammarStyles(self):
+        """
+        Update grammar underline styles and colors from global settings.
+        """
+        def resolve_color(value, fallback):
+            if isinstance(value, QColor):
+                return value
+            if isinstance(value, str) and value:
+                color = QColor(value)
+                if color.isValid():
+                    return color
+            if isinstance(value, (list, tuple)) and len(value) >= 3:
+                color = QColor(int(value[0]), int(value[1]), int(value[2]))
+                if color.isValid():
+                    return color
+            return fallback
+
+        weight = float(getattr(S.GLOBAL, "grammar_underline_weight", 1.0) or 1.0)
+        underline_style = (
+            QTextCharFormat.UnderlineStyle.SpellCheckUnderline
+            if weight >= 1.5
+            else QTextCharFormat.UnderlineStyle.WaveUnderline
+        )
+
+        major = resolve_color(getattr(S.GLOBAL, "grammar_highlight_major", ""), QColor(47, 123, 255))
+        minor = resolve_color(getattr(S.GLOBAL, "grammar_highlight_minor", ""), QColor(38, 194, 129))
+        info = resolve_color(getattr(S.GLOBAL, "grammar_highlight_info", ""), QColor(154, 160, 166))
+
+        def apply_format(fmt, color):
+            fmt.setUnderlineColor(color)
+            fmt.setUnderlineStyle(underline_style)
+            if weight > 1.0:
+                alpha = min(160, int(60 * (weight - 1.0)))
+                bg = QColor(color)
+                bg.setAlpha(alpha)
+                fmt.setBackground(bg)
+            else:
+                fmt.clearBackground()
+
+        apply_format(self.grammar_format, major)
+        apply_format(self.grammar_style_format, minor)
+        apply_format(self.grammar_info_format, info)
 
     def highlightBlock(self, text):
         """
@@ -2160,7 +2233,7 @@ class TyperHighlighter(QSyntaxHighlighter):
         Args:
             text (str): The block text to analyze and highlight.
         """
-        if not T.SPELL.loaded or not len(text):
+        if not len(text):
             return
 
         # we define a default BlockUser State data scanning the words
@@ -2169,33 +2242,29 @@ class TyperHighlighter(QSyntaxHighlighter):
 
         previous_word = None
 
+        raw_text = text
         text = text.replace(chr(T.TEXT.para_char), '')
         text = text.replace(chr(T.TEXT.audio_char), '')
 
         if len(text):
             text = text[0].lower() + text[1:]
 
-        S.POOL.start(
-            S.GLOBAL.CORPUS.Analyze(
-                T.Regex.tokenize(text),
-                S.GLOBAL.CORPUS,
-                S.GLOBAL.CORPUS.get_solutions
-            ),
-            uniq='grammar_note',
-            weight=0
-        )
+        if self.typer and getattr(self.typer, "grammar_manager", None):
+            for issue in self.typer.grammar_manager.issues_for_block(self.currentBlock(), raw_text):
+                if issue.severity >= 3:
+                    fmt = self.grammar_format
+                elif issue.severity == 2:
+                    fmt = self.grammar_style_format
+                else:
+                    fmt = self.grammar_info_format
+                self.setFormat(issue.start, issue.length, fmt)
 
         for pos, x, y, z in T.Regex.tokenize(text):
             if len(y) > 1:
                 # a word with # around is a reference
                 # TODO: should match a regex pattern, same for the audio
 
-                solution = S.GLOBAL.CORPUS.get_solution(previous_word, x, y, z)
-                # grammar_note = 0
-                if solution and solution.to_notify():
-                    self.setFormat(pos, len(y), self.grammar_format)
-
-                elif [*map(ord, y)] == [9834, T.TEXT.audio_char]:
+                if [*map(ord, y)] == [9834, T.TEXT.audio_char]:
                     self.setFormat(pos, len(y), self.audio_format)
 
                 elif y.startswith("#") and y.endswith("#"):
@@ -2203,7 +2272,7 @@ class TyperHighlighter(QSyntaxHighlighter):
                     state = G.State_Reference
 
                 # otherwise we check if word' spelling is invalid
-                if not T.SPELL.word_check(y):
+                if T.SPELL.loaded and not T.SPELL.word_check(y):
                     # if we reach this point it means the word is incorrect and have some spell suggestions
                     self.setFormat(pos, len(y), self.err_format)
 

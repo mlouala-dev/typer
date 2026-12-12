@@ -33,6 +33,8 @@ def qapp():
 class _StubG:
     """Minimal stub for tools.G used by UI.Components."""
 
+    __app__ = "Typer"
+
     def __init__(self):
         # Build actions with stable object names.
         self.SHORTCUT = {}
@@ -244,10 +246,11 @@ def test_splash_screen_progress_and_fonts(qapp, components_module, monkeypatch):
     # Speed up the test by skipping the sleep in progress().
     monkeypatch.setattr(components.time, "sleep", lambda *_: None)
 
-    splash = components.SplashScreen(title="Typer v1")
+    splash = components.SplashScreen(title="v1")
     splash.propagateFont()
     splash.progress(42, "Loading...")
 
+    assert splash.title.text() == "Typer v1"
     assert splash.message.text() == "Loading..."
     assert splash.progress_bar.value() == 42
 

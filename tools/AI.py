@@ -16,6 +16,8 @@ from tools import G
 from tools.styles import Styles
 
 
+def gemini_api_key() -> str:
+    return os.getenv('GEMINI_API', '').strip()
 
 # Prompt template for processing Hadith texts with explanations.
 PROMPT_HADITH = '''You are given an arabic hadith and an explanation of the hadith.
@@ -130,8 +132,10 @@ class GeminiGeneration(QRunnable):
         self.callback_fn = callback_fn
         self.terminate = False
         
-                # Gemini client initialized from environment variable.
-        self.client = genai.Client(api_key=os.environ['GEMINI_API'])
+        key = gemini_api_key()
+        if not key:
+            raise ValueError('Set GEMINI_API before using Gemini.')
+        self.client = genai.Client(api_key=key)
 
         super().__init__()
 

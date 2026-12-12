@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import socket
+import sqlite3
 import sys
 import types
 from pathlib import Path
@@ -183,6 +184,33 @@ def test_resources_pixmaps_and_icons(qapp, g_module, tmp_path, monkeypatch):
     scaled = g.pixmap(str(image_path), 10)
     assert isinstance(scaled, QPixmap)
     assert g.icon("Any-Icon-Name") is not None
+
+
+def test_open_optional_dataset_read_only(g_module, tmp_path):
+    module = g_module
+    path = tmp_path / "optional.sqlite"
+    schema = {"entries": ("word",)}
+
+    assert module.open_data(path, schema) is None
+    assert not path.exists()
+
+    database = sqlite3.connect(path)
+    try:
+        database.execute("CREATE TABLE entries (word TEXT)")
+        database.execute("INSERT INTO entries VALUES ('sample')")
+        database.commit()
+    finally:
+        database.close()
+
+    assert module.open_data(path, {"entries": ("unknown",)}) is None
+    database = module.open_data(path, schema)
+    assert database is not None
+    try:
+        assert database.execute("SELECT word FROM entries").fetchall() == [("sample",)]
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            database.execute("INSERT INTO entries VALUES ('change')")
+    finally:
+        database.close()
 
 
 def test_sql_connections_and_rsc_db(qapp, g_module, tmp_path, monkeypatch):

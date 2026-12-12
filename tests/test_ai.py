@@ -58,13 +58,14 @@ class FakeClient:
         self.models = FakeModels(text)
 
 
-def test_helpers_double_indent_and_bullets_and_emojis(qapp):
+def test_helpers_double_indent_and_bullets_and_emojis(qapp, monkeypatch):
     """
     Validate helper transformations for indentation, bullets, and emojis.
     """
     payload = {"step": 0, "parts": [], "html_part": "<p>Test</p>"}
+    monkeypatch.setenv("GEMINI_API", "dummy")
+    monkeypatch.setattr(AI.genai, "Client", lambda **_kwargs: FakeClient("ok"))
     worker = AI.GeminiGeneration(payload, lambda *_: None)
-    worker.client = FakeClient("ok")
     worker.done = lambda name: None
 
     assert worker.double_indent(type("m", (), {"group": lambda _self, i: "  "})()) == "    "
@@ -77,19 +78,28 @@ def test_helpers_double_indent_and_bullets_and_emojis(qapp):
     assert '<span class="emoji">' in wrapped
 
 
-def test_convert_to_markdown_strips_audio_and_page_number(qapp):
+def test_convert_to_markdown_strips_audio_and_page_number(qapp, monkeypatch):
     """
     Ensure markdown conversion removes audio tags and page-number markers.
     """
     payload = {"step": 0, "parts": [], "html_part": "<p>Test</p>"}
+    monkeypatch.setenv("GEMINI_API", "dummy")
+    monkeypatch.setattr(AI.genai, "Client", lambda **_kwargs: FakeClient("ok"))
     worker = AI.GeminiGeneration(payload, lambda *_: None)
-    worker.client = FakeClient("ok")
     worker.done = lambda name: None
 
     raw = '<p>Text -[12]-</p><img src="x" width="0" height="15" />'
     md = worker.convert_to_markdown(raw)
     assert "-[12]-" not in md
     assert "img" not in md
+
+
+def test_missing_key_does_not_initialize_client(monkeypatch):
+    monkeypatch.delenv("GEMINI_API", raising=False)
+    monkeypatch.setattr(AI.genai, "Client", lambda **_kwargs: pytest.fail("unexpected Gemini client"))
+
+    with pytest.raises(ValueError, match="GEMINI_API"):
+        AI.GeminiGeneration({}, lambda *_: None)
 
 
 def test_run_simple_prompt_success(monkeypatch, qapp):

@@ -189,6 +189,14 @@ class HadithSearch(QWidget):
     result_click = pyqtSignal(str)
     goto = pyqtSignal(int)
 
+    @staticmethod
+    def open_dataset() -> sqlite3.Connection | None:
+        return G.open_data(G.rsc_path('hadith.db'), {
+            'books': ('id', 'name'),
+            'entities': ('id', 'name', 'type'),
+            'hadiths': ('id', 'book_id', 'book', 'hadith', 'grade', 'entities'),
+        })
+
     class Loader(QRunnable):
         name = 'LoaderHadith'
 
@@ -199,7 +207,10 @@ class HadithSearch(QWidget):
         def run(self):
             hadiths = []
 
-            db = sqlite3.connect(G.rsc_path('hadith.db'))
+            db = HadithSearch.open_dataset()
+            if db is None:
+                self.done(self.name)
+                return
             cursor = db.cursor()
 
             books = {i: Book(idx=i, name=n) for i, n in cursor.execute('SELECT * FROM books')}
@@ -223,6 +234,7 @@ class HadithSearch(QWidget):
 
                 hadiths.append(h)
 
+            db.close()
             self.cb(books, entities, hadiths)
             self.done(self.name)
 
@@ -298,7 +310,11 @@ class HadithSearch(QWidget):
         main_layout.addLayout(self.sub_layout, 1)
         main_layout.addWidget(self.progress, 0)
 
-        S.POOL.start(self.Loader(self.refresh))
+        dataset = self.open_dataset()
+        self.available = dataset is not None
+        if self.available:
+            dataset.close()
+            S.POOL.start(self.Loader(self.refresh))
 
         self.propagateFont()
 

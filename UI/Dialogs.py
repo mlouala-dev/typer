@@ -311,7 +311,7 @@ class TopicsDialog(QDialog):
         self.topic_list.addTopLevelItem(item)
         self.topic_list.setItemWidget(item, 1, domain_applier)
 
-        h = round((self.fm.width(topic) + 20) / self.topic_list.columnWidth(0))
+        h = round((self.fm.horizontalAdvance(topic) + 20) / self.topic_list.columnWidth(0))
 
         item.setSizeHint(0, QSize(self.topic_list.columnWidth(0), h * self.fm.height()))
 
@@ -1036,25 +1036,6 @@ class Settings(QDialog):
         self.latin_font_family.addItems(self.font_families)
         self.latin_font_family.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'latin_font_family'))
 
-        self.emoji_size_label, self.emoji_size = self.addOption(
-            G.tr('settings.emoji_size'),
-            self.L_global,
-            QDoubleSpinBox()
-        )
-        self.emoji_size.setDecimals(2)
-        self.emoji_size.setRange(0.4, 2.0)
-        self.emoji_size.setSingleStep(0.05)
-        self.emoji_size.valueChanged.connect(partial(self.updateGlobalSettings, 'emoji_size'))
-
-        self.emoji_weight_label, self.emoji_weight = self.addOption(
-            G.tr('settings.emoji_weight'),
-            self.L_global,
-            QSpinBox()
-        )
-        self.emoji_weight.setRange(1, 99)
-        self.emoji_weight.setSingleStep(1)
-        self.emoji_weight.valueChanged.connect(partial(self.updateGlobalSettings, 'emoji_weight'))
-
         self.toolbar_size_label, self.toolbar_size = self.addOption(
             G.tr('settings.toolbar_size'),
             self.L_global,
@@ -1124,6 +1105,170 @@ class Settings(QDialog):
 
         self.check_grammar_box = self.addGlobalOption('check_grammar', G.tr('settings.check_grammar'))
         self.check_fast_typing_box = self.addGlobalOption('check_fast_typing', G.tr('settings.check_fast_typing'))
+
+        # GRAMMAR SETTINGS
+        self.G_grammar = QGroupBox(G.tr('settings.group_grammar'))
+        self.L_grammar = QVBoxLayout()
+        self.L_grammar.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.L_grammar.setSpacing(0)
+        self.L_grammar.setContentsMargins(2, 2, 2, 2)
+        self.G_grammar.setLayout(self.L_grammar)
+
+        self.grammar_provider_label, self.grammar_provider = self.addOption(
+            G.tr('settings.grammar_provider'),
+            self.L_grammar,
+            QComboBox()
+        )
+        self.grammar_provider_keys = ['languagetool']
+        self.grammar_provider.addItems([G.tr('settings.grammar_provider.languagetool')])
+        self.grammar_provider.currentIndexChanged.connect(partial(self.updateGlobalSettings, 'grammar_provider'))
+
+        self.grammar_autostart = QCheckBox()
+        self.grammar_autostart.setText(G.tr('settings.grammar_autostart'))
+        self.L_grammar.addLayout(LineLayout(None, self.grammar_autostart))
+        self.grammar_autostart.clicked.connect(partial(self.updateGlobalSettings, 'grammar_autostart'))
+
+        self.grammar_server_host_label, self.grammar_server_host = self.addOption(
+            G.tr('settings.grammar_server_host'),
+            self.L_grammar,
+            QLineEdit()
+        )
+        self.grammar_server_host.editingFinished.connect(
+            lambda: self.updateGlobalSettings('grammar_server_host', self.grammar_server_host.text())
+        )
+
+        self.grammar_server_port_label, self.grammar_server_port = self.addOption(
+            G.tr('settings.grammar_server_port'),
+            self.L_grammar,
+            QSpinBox()
+        )
+        self.grammar_server_port.setRange(1, 65535)
+        self.grammar_server_port.valueChanged.connect(partial(self.updateGlobalSettings, 'grammar_server_port'))
+
+        self.languagetool_home_label, self.languagetool_home, self.languagetool_home_browse = self.addOption(
+            G.tr('settings.languagetool_home'),
+            self.L_grammar,
+            QLineEdit(),
+            QPushButton(G.tr('dialogs.common.browse'))
+        )
+        self.languagetool_home.editingFinished.connect(
+            lambda: self.updateGlobalSettings('languagetool_home', self.languagetool_home.text())
+        )
+        self.languagetool_home_browse.setFixedWidth(35)
+        self.languagetool_home_browse.clicked.connect(partial(self.updateGlobalSettings, 'languagetool_home'))
+
+        self.grammar_http_timeout_label, self.grammar_http_timeout = self.addOption(
+            G.tr('settings.grammar_http_timeout'),
+            self.L_grammar,
+            QDoubleSpinBox()
+        )
+        self.grammar_http_timeout.setDecimals(2)
+        self.grammar_http_timeout.setRange(0.2, 60.0)
+        self.grammar_http_timeout.setSingleStep(0.1)
+        self.grammar_http_timeout.valueChanged.connect(partial(self.updateGlobalSettings, 'grammar_http_timeout'))
+
+        self.grammar_ignored_rules_label, self.grammar_ignored_rules = self.addOption(
+            G.tr('settings.grammar_ignored_rules'),
+            self.L_grammar,
+            QLineEdit()
+        )
+        self.grammar_ignored_rules.editingFinished.connect(
+            lambda: self.updateGlobalSettings('grammar_ignored_rules', self.grammar_ignored_rules.text())
+        )
+
+        self.grammar_highlight_major_label, self.grammar_highlight_major = self.addOption(
+            G.tr('settings.grammar_highlight_major'),
+            self.L_grammar,
+            QLineEdit()
+        )
+        self.grammar_highlight_major.editingFinished.connect(
+            lambda: self.updateGlobalSettings('grammar_highlight_major', self.grammar_highlight_major.text())
+        )
+
+        self.grammar_highlight_minor_label, self.grammar_highlight_minor = self.addOption(
+            G.tr('settings.grammar_highlight_minor'),
+            self.L_grammar,
+            QLineEdit()
+        )
+        self.grammar_highlight_minor.editingFinished.connect(
+            lambda: self.updateGlobalSettings('grammar_highlight_minor', self.grammar_highlight_minor.text())
+        )
+
+        self.grammar_highlight_info_label, self.grammar_highlight_info = self.addOption(
+            G.tr('settings.grammar_highlight_info'),
+            self.L_grammar,
+            QLineEdit()
+        )
+        self.grammar_highlight_info.editingFinished.connect(
+            lambda: self.updateGlobalSettings('grammar_highlight_info', self.grammar_highlight_info.text())
+        )
+
+        self.grammar_underline_weight_label, self.grammar_underline_weight = self.addOption(
+            G.tr('settings.grammar_underline_weight'),
+            self.L_grammar,
+            QDoubleSpinBox()
+        )
+        self.grammar_underline_weight.setDecimals(1)
+        self.grammar_underline_weight.setRange(1.0, 3.0)
+        self.grammar_underline_weight.setSingleStep(0.1)
+        self.grammar_underline_weight.valueChanged.connect(
+            partial(self.updateGlobalSettings, 'grammar_underline_weight')
+        )
+
+        self.grammar_min_block_len_label, self.grammar_min_block_len = self.addOption(
+            G.tr('settings.grammar_min_block_len'),
+            self.L_grammar,
+            QSpinBox()
+        )
+        self.grammar_min_block_len.setRange(1, 10000)
+        self.grammar_min_block_len.valueChanged.connect(partial(self.updateGlobalSettings, 'grammar_min_block_len'))
+
+        self.grammar_max_block_len_label, self.grammar_max_block_len = self.addOption(
+            G.tr('settings.grammar_max_block_len'),
+            self.L_grammar,
+            QSpinBox()
+        )
+        self.grammar_max_block_len.setRange(1, 20000)
+        self.grammar_max_block_len.valueChanged.connect(partial(self.updateGlobalSettings, 'grammar_max_block_len'))
+
+        self.grammar_use_document_lang = QCheckBox()
+        self.grammar_use_document_lang.setText(G.tr('settings.grammar_use_document_lang'))
+        self.L_grammar.addLayout(LineLayout(None, self.grammar_use_document_lang))
+        self.grammar_use_document_lang.clicked.connect(
+            partial(self.updateGlobalSettings, 'grammar_use_document_lang')
+        )
+
+        self.grammar_doc_detect_delay_ms_label, self.grammar_doc_detect_delay_ms = self.addOption(
+            G.tr('settings.grammar_doc_detect_delay_ms'),
+            self.L_grammar,
+            QSpinBox()
+        )
+        self.grammar_doc_detect_delay_ms.setRange(0, 5000)
+        self.grammar_doc_detect_delay_ms.valueChanged.connect(
+            partial(self.updateGlobalSettings, 'grammar_doc_detect_delay_ms')
+        )
+
+        self.grammar_doc_detect_min_len_label, self.grammar_doc_detect_min_len = self.addOption(
+            G.tr('settings.grammar_doc_detect_min_len'),
+            self.L_grammar,
+            QSpinBox()
+        )
+        self.grammar_doc_detect_min_len.setRange(0, 10000)
+        self.grammar_doc_detect_min_len.valueChanged.connect(
+            partial(self.updateGlobalSettings, 'grammar_doc_detect_min_len')
+        )
+
+        self.grammar_doc_detect_max_len_label, self.grammar_doc_detect_max_len = self.addOption(
+            G.tr('settings.grammar_doc_detect_max_len'),
+            self.L_grammar,
+            QSpinBox()
+        )
+        self.grammar_doc_detect_max_len.setRange(0, 20000)
+        self.grammar_doc_detect_max_len.valueChanged.connect(
+            partial(self.updateGlobalSettings, 'grammar_doc_detect_max_len')
+        )
+
+        self.L_global.addWidget(self.G_grammar)
 
         # self.atom_server
 
@@ -1402,8 +1547,6 @@ class Settings(QDialog):
         self.minimum_word_length_label.setText(G.tr('settings.minimum_word_length'))
         self.arabic_font_family_label.setText(G.tr('settings.arabic_font_family'))
         self.latin_font_family_label.setText(G.tr('settings.latin_font_family'))
-        self.emoji_size_label.setText(G.tr('settings.emoji_size'))
-        self.emoji_weight_label.setText(G.tr('settings.emoji_weight'))
         self.toolbar_size_label.setText(G.tr('settings.toolbar_size'))
         self.text_toolbar_size_label.setText(G.tr('settings.text_toolbar_size'))
         self.audio_record_path_label.setText(G.tr('settings.audio_record_path'))
@@ -1417,6 +1560,25 @@ class Settings(QDialog):
         self.auto_load_box.setText(G.tr('settings.auto_load'))
         self.check_grammar_box.setText(G.tr('settings.check_grammar'))
         self.check_fast_typing_box.setText(G.tr('settings.check_fast_typing'))
+        self.G_grammar.setTitle(G.tr('settings.group_grammar'))
+        self.grammar_provider_label.setText(G.tr('settings.grammar_provider'))
+        self.grammar_provider.setItemText(0, G.tr('settings.grammar_provider.languagetool'))
+        self.grammar_autostart.setText(G.tr('settings.grammar_autostart'))
+        self.grammar_server_host_label.setText(G.tr('settings.grammar_server_host'))
+        self.grammar_server_port_label.setText(G.tr('settings.grammar_server_port'))
+        self.languagetool_home_label.setText(G.tr('settings.languagetool_home'))
+        self.grammar_http_timeout_label.setText(G.tr('settings.grammar_http_timeout'))
+        self.grammar_ignored_rules_label.setText(G.tr('settings.grammar_ignored_rules'))
+        self.grammar_highlight_major_label.setText(G.tr('settings.grammar_highlight_major'))
+        self.grammar_highlight_minor_label.setText(G.tr('settings.grammar_highlight_minor'))
+        self.grammar_highlight_info_label.setText(G.tr('settings.grammar_highlight_info'))
+        self.grammar_underline_weight_label.setText(G.tr('settings.grammar_underline_weight'))
+        self.grammar_min_block_len_label.setText(G.tr('settings.grammar_min_block_len'))
+        self.grammar_max_block_len_label.setText(G.tr('settings.grammar_max_block_len'))
+        self.grammar_use_document_lang.setText(G.tr('settings.grammar_use_document_lang'))
+        self.grammar_doc_detect_delay_ms_label.setText(G.tr('settings.grammar_doc_detect_delay_ms'))
+        self.grammar_doc_detect_min_len_label.setText(G.tr('settings.grammar_doc_detect_min_len'))
+        self.grammar_doc_detect_max_len_label.setText(G.tr('settings.grammar_doc_detect_max_len'))
 
         self.G_tahsin.setTitle(G.tr('settings.group_tahsin'))
         self.G_tahsin_general.setTitle(G.tr('settings.tahsin_general'))
@@ -1772,18 +1934,6 @@ class Settings(QDialog):
             S.GLOBAL.latin_font_family = self.latin_font_family.itemText(state)
             self._win.refreshUI()
 
-        # Adjust emoji sizing and refresh UI.
-        elif domain == 'emoji_size':
-            S.GLOBAL.emoji_size = float(state)
-            G.__emoji_scale__ = S.GLOBAL.emoji_size
-            self._win.refreshUI()
-
-        # Adjust emoji weight and refresh UI.
-        elif domain == 'emoji_weight':
-            S.GLOBAL.emoji_weight = int(state)
-            G.__emoji_weight__ = S.GLOBAL.emoji_weight
-            self._win.refreshUI()
-
         # Apply toolbar icon size.
         elif domain == 'toolbar_size':
             S.GLOBAL.toolbar_size = int(state)
@@ -1812,7 +1962,8 @@ class Settings(QDialog):
         elif domain == 'audio_sample_rate':
             sample_rate = int(self.audio_sample_rate.itemText(state))
             # Guard against device limits to avoid invalid capture settings.
-            if sample_rate > G.audio_input_devices[S.GLOBAL.audio_input_device]['sample']:
+            device = G.audio_input_devices.get(S.GLOBAL.audio_input_device)
+            if device is not None and sample_rate > device['sample']:
                 QMessageBox.critical(
                     None,
                     G.tr('dialogs.settings.sample_rate_title'),
@@ -1839,6 +1990,78 @@ class Settings(QDialog):
                 S.GLOBAL.setAudioRecordPath(dialog.selectedFiles()[0])
                 self.audio_record_path.setText(S.GLOBAL.audio_record_path)
 
+        # Grammar provider selection.
+        elif domain == 'grammar_provider':
+            if 0 <= state < len(self.grammar_provider_keys):
+                S.GLOBAL.grammar_provider = self.grammar_provider_keys[state]
+
+        # Grammar server host.
+        elif domain == 'grammar_server_host':
+            S.GLOBAL.grammar_server_host = self.grammar_server_host.text().strip()
+
+        # Grammar server port.
+        elif domain == 'grammar_server_port':
+            S.GLOBAL.grammar_server_port = int(state)
+
+        # Grammar server autostart.
+        elif domain == 'grammar_autostart':
+            S.GLOBAL.grammar_autostart = state
+
+        # LanguageTool install directory.
+        elif domain == 'languagetool_home':
+            if isinstance(state, str) and state.strip():
+                S.GLOBAL.languagetool_home = state.strip()
+                self.languagetool_home.setText(S.GLOBAL.languagetool_home)
+            else:
+                dialog = QFileDialog(None, G.tr('dialogs.settings.languagetool_home_title'), S.GLOBAL.languagetool_home)
+                dialog.setFileMode(QFileDialog.FileMode.DirectoryOnly)
+                dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+                if dialog.exec() == QFileDialog.Accepted:
+                    S.GLOBAL.languagetool_home = dialog.selectedFiles()[0]
+                    self.languagetool_home.setText(S.GLOBAL.languagetool_home)
+
+        # Grammar HTTP timeout.
+        elif domain == 'grammar_http_timeout':
+            S.GLOBAL.grammar_http_timeout = float(state)
+
+        # Grammar ignored rules list.
+        elif domain == 'grammar_ignored_rules':
+            S.GLOBAL.grammar_ignored_rules = str(state)
+
+        # Grammar highlight colors.
+        elif domain == 'grammar_highlight_major':
+            S.GLOBAL.grammar_highlight_major = str(state)
+
+        elif domain == 'grammar_highlight_minor':
+            S.GLOBAL.grammar_highlight_minor = str(state)
+
+        elif domain == 'grammar_highlight_info':
+            S.GLOBAL.grammar_highlight_info = str(state)
+
+        # Grammar underline weight.
+        elif domain == 'grammar_underline_weight':
+            S.GLOBAL.grammar_underline_weight = float(state)
+
+        # Grammar block length limits.
+        elif domain == 'grammar_min_block_len':
+            S.GLOBAL.grammar_min_block_len = int(state)
+
+        elif domain == 'grammar_max_block_len':
+            S.GLOBAL.grammar_max_block_len = int(state)
+
+        # Grammar language detection settings.
+        elif domain == 'grammar_use_document_lang':
+            S.GLOBAL.grammar_use_document_lang = state
+
+        elif domain == 'grammar_doc_detect_delay_ms':
+            S.GLOBAL.grammar_doc_detect_delay_ms = int(state)
+
+        elif domain == 'grammar_doc_detect_min_len':
+            S.GLOBAL.grammar_doc_detect_min_len = int(state)
+
+        elif domain == 'grammar_doc_detect_max_len':
+            S.GLOBAL.grammar_doc_detect_max_len = int(state)
+
         # Toggle fast-typing validation.
         elif domain == 'check_fast_typing':
             S.GLOBAL.check_fast_typing = state
@@ -1846,21 +2069,34 @@ class Settings(QDialog):
         # Toggle grammar checking and (re)run analysis on current text.
         elif domain == 'check_grammar':
             S.GLOBAL.check_grammar = state
+            if getattr(self._win.typer, "grammar_manager", None):
+                self._win.typer.grammar_manager.on_document_edit()
+            self._win.typer.W_syntaxHighlighter.rehighlight()
+            self._win.typer.update()
 
-            def forward_analysis(*args, **kwargs):
-                """Forward grammar analysis results to the UI thread."""
-                S.GLOBAL.CORPUS.get_solutions(*args, **kwargs)
-                self._win.typer.W_syntaxHighlighter.rehighlight()
-                self._win.typer.update()
-
-            S.POOL.start(
-                S.GLOBAL.CORPUS.Analyze(
-                    T.Regex.tokenize(self._win.typer.toPlainText()),
-                    S.GLOBAL.CORPUS,
-                    forward_analysis
-                ),
-                uniq='grammar_note'
-            )
+        if domain in {
+            'grammar_provider',
+            'grammar_server_host',
+            'grammar_server_port',
+            'grammar_autostart',
+            'languagetool_home',
+            'grammar_http_timeout',
+            'grammar_ignored_rules',
+            'grammar_highlight_major',
+            'grammar_highlight_minor',
+            'grammar_highlight_info',
+            'grammar_underline_weight',
+            'grammar_min_block_len',
+            'grammar_max_block_len',
+            'grammar_use_document_lang',
+            'grammar_doc_detect_delay_ms',
+            'grammar_doc_detect_min_len',
+            'grammar_doc_detect_max_len',
+        } and getattr(self._win.typer, "grammar_manager", None):
+            self._win.typer.grammar_manager.apply_settings()
+            self._win.typer.W_syntaxHighlighter.applyGrammarStyles()
+            self._win.typer.grammar_manager.on_document_edit()
+            self._win.typer.W_syntaxHighlighter.rehighlight()
 
         # Persist global setting (verbose level handled explicitly).
         if domain == 'verbose_level':
@@ -1965,20 +2201,43 @@ class Settings(QDialog):
         self.theme.setCurrentIndex(list(S.GLOBAL.themes.keys()).index(S.GLOBAL.theme))
         self.toolbar.setChecked(S.GLOBAL.toolbar)
         self.text_toolbar.setChecked(S.GLOBAL.text_toolbar)
-        self.arabic_font_family.setCurrentIndex(self.font_families.index(S.GLOBAL.arabic_font_family))
-        self.latin_font_family.setCurrentIndex(self.font_families.index(S.GLOBAL.latin_font_family))
-        self.emoji_size.setValue(S.GLOBAL.emoji_size)
-        self.emoji_weight.setValue(S.GLOBAL.emoji_weight)
+        default_font = QApplication.font().family()
+        for field, family in (
+            (self.arabic_font_family, S.GLOBAL.arabic_font_family),
+            (self.latin_font_family, S.GLOBAL.latin_font_family),
+        ):
+            index = field.findText(family)
+            field.setCurrentIndex(index if index >= 0 else field.findText(default_font))
         self.toolbar_size.setValue(S.GLOBAL.toolbar_size)
         self.text_toolbar_size.setValue(S.GLOBAL.text_toolbar_size)
         self.audio_record_path.setText(S.GLOBAL.audio_record_path)
-        self.audio_devices.setCurrentIndex(G.audio_input_devices_names.index(S.GLOBAL.audio_input_device))
+        self.audio_devices.setCurrentIndex(self.audio_devices.findText(S.GLOBAL.audio_input_device))
+        self.audio_devices.setEnabled(bool(G.audio_input_devices_names))
+        self.audio_sample_rate.setEnabled(bool(G.audio_input_devices_names))
         self.audio_sample_rate.setCurrentIndex(self.sample_rates.index(S.GLOBAL.audio_sample_rate))
         self.update_default_path_box.setChecked(S.GLOBAL.update_default_path)
         self.auto_load_box.setChecked(S.GLOBAL.auto_load)
         self.minimum_word_length.setValue(S.GLOBAL.minimum_word_length)
         self.check_grammar_box.setChecked(S.GLOBAL.check_grammar)
         self.check_fast_typing_box.setChecked(S.GLOBAL.check_fast_typing)
+        if S.GLOBAL.grammar_provider in self.grammar_provider_keys:
+            self.grammar_provider.setCurrentIndex(self.grammar_provider_keys.index(S.GLOBAL.grammar_provider))
+        self.grammar_autostart.setChecked(S.GLOBAL.grammar_autostart)
+        self.grammar_server_host.setText(str(S.GLOBAL.grammar_server_host))
+        self.grammar_server_port.setValue(int(S.GLOBAL.grammar_server_port))
+        self.languagetool_home.setText(str(S.GLOBAL.languagetool_home))
+        self.grammar_http_timeout.setValue(float(S.GLOBAL.grammar_http_timeout))
+        self.grammar_ignored_rules.setText(str(S.GLOBAL.grammar_ignored_rules))
+        self.grammar_highlight_major.setText(str(S.GLOBAL.grammar_highlight_major))
+        self.grammar_highlight_minor.setText(str(S.GLOBAL.grammar_highlight_minor))
+        self.grammar_highlight_info.setText(str(S.GLOBAL.grammar_highlight_info))
+        self.grammar_underline_weight.setValue(float(S.GLOBAL.grammar_underline_weight))
+        self.grammar_min_block_len.setValue(int(S.GLOBAL.grammar_min_block_len))
+        self.grammar_max_block_len.setValue(int(S.GLOBAL.grammar_max_block_len))
+        self.grammar_use_document_lang.setChecked(bool(S.GLOBAL.grammar_use_document_lang))
+        self.grammar_doc_detect_delay_ms.setValue(int(S.GLOBAL.grammar_doc_detect_delay_ms))
+        self.grammar_doc_detect_min_len.setValue(int(S.GLOBAL.grammar_doc_detect_min_len))
+        self.grammar_doc_detect_max_len.setValue(int(S.GLOBAL.grammar_doc_detect_max_len))
 
         # Populate Tahsin (LLM) configuration.
         self.tahsin_host.setText(str(S.GLOBAL.tahsin.General.get('host', '')))
@@ -2157,11 +2416,21 @@ class Navigator(QDialog):
             # if ever we got one or more, adding the last in the page
             if match_surat:
                 pages_title[i] = match_surat[-1][1]
+            else:
+                block = tmp_doc.firstBlock()
+                while block.isValid():
+                    if block.blockFormat().headingLevel() and block.text().strip():
+                        pages_title[i] = block.text().strip()
+                        break
+                    block = block.next()
 
             # Consider a page "filled" if it has visible text.
             # TODO: improve empty page detection with the function in PDF library
-            if tmp_doc.toPlainText() != '':
+            if tmp_doc.toPlainText().strip():
                 pages.add(i)
+
+        if not pages:
+            return
 
         # Store contiguous blocks as [start, end, start_title, end_title].
         blocks = [[0, 0, '', '']]
@@ -2169,7 +2438,8 @@ class Navigator(QDialog):
         current_title = ''
 
         # Walk all page indices up to the last filled page.
-        while i <= max(pages):
+        last_page = max(pages)
+        while i <= last_page:
 
             # if page exists
             if i in pages:

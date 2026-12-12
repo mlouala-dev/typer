@@ -9,6 +9,20 @@ backup.db
 rsc/*.db
 .core-rsc/*
 *.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.786
+!/demo.786
+tools/LanguageTool/
+
+# Local secrets and Python environments
+/config.json
+.env
+.env.*
+.venv/
+__pycache__/
+.pytest_cache/
 
 # Node artifact files
 node_modules/

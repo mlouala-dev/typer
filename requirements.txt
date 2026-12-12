@@ -1,0 +1,12 @@
+google-genai
+id3parse
+Markdown
+markdownify
+numpy
+ollama
+PyAudio
+PyMuPDF
+PyQt6
+pywin32
+soundfile
+symspellpy

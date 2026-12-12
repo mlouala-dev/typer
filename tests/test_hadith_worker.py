@@ -23,6 +23,8 @@ from PyQt6.QtGui import QCloseEvent, QFont, QIcon, QMouseEvent
 from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtWidgets import QApplication
 
+from tools.G import open_data
+
 
 @pytest.fixture(scope="session")
 def qapp():
@@ -43,6 +45,8 @@ class _Shortcut:
 
 class _StubG:
     """Minimal stub for tools.G used by UI.HadithWorker."""
+
+    open_data = staticmethod(open_data)
 
     def __init__(self, db_path: Path):
         self._db_path = db_path
@@ -172,7 +176,7 @@ def _build_hadith_db(path: Path) -> None:
     cur.execute("CREATE TABLE books (id INTEGER, name TEXT)")
     cur.execute("CREATE TABLE entities (id INTEGER, name TEXT, type INTEGER)")
     cur.execute(
-        "CREATE TABLE hadiths (id INTEGER, bid INTEGER, book INTEGER, hadith TEXT, grade TEXT, entities TEXT)"
+        "CREATE TABLE hadiths (id INTEGER, book_id INTEGER, book INTEGER, hadith TEXT, grade TEXT, entities TEXT)"
     )
     cur.execute("INSERT INTO books VALUES (1, 'Sahih')")
     cur.execute("INSERT INTO entities VALUES (1, 'Ali', 0)")

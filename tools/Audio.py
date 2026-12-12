@@ -11,6 +11,7 @@ This module groups the QThread/QRunnable helpers used by the app to:
 """
 import re
 import os
+import shutil
 import win32api
 
 import soundfile
@@ -269,8 +270,20 @@ class AudioMap(QRunnable):
         # Manual adjustment: seek 5 seconds earlier.
         time = realtime - self.map[index]['min'] - 5
 
-        # TODO define software from settings
-        win32api.ShellExecute(0, "open", r'example-local-path', f'"{self.map[index]["path"]}" /seek={int(time)}', None, 1)
+        player = shutil.which('PotPlayerMini64.exe') or shutil.which('PotPlayerMini.exe')
+        if player is None:
+            for variable in ('ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)'):
+                if root := os.getenv(variable):
+                    folder = os.path.join(root, 'DAUM', 'PotPlayer')
+                    player = shutil.which(os.path.join(folder, 'PotPlayerMini64.exe'))
+                    player = player or shutil.which(os.path.join(folder, 'PotPlayerMini.exe'))
+                    if player is not None:
+                        break
+        if player is None:
+            G.warning('Install PotPlayer or add its executable to PATH to play recordings.')
+            return
+
+        win32api.ShellExecute(0, "open", player, f'"{self.map[index]["path"]}" /seek={int(time)}', None, 1)
 
 
 class graphBlockMap(QRunnable):

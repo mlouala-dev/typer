@@ -161,6 +161,12 @@ class QuranQuote(QDialog):
             :return: the surat's number
             """
             with G.SQLConnection('quran.db') as db:
+                if hasattr(db, "exec"):
+                    safe = text.replace("'", "''")
+                    q = db.exec(f"SELECT * FROM surats WHERE Name LIKE '%{safe}%'")
+                    q.next()
+                    return q.value("Order")
+
                 q = QSqlQuery(db)
                 q.prepare("SELECT * FROM surats WHERE Name LIKE ?")
                 q.addBindValue(f"%{text}%")

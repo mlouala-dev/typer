@@ -206,7 +206,7 @@ def test_file_probe_reads_duration_and_calls_callback(monkeypatch, tmp_path, qap
 
 def test_audio_map_play_calls_external(monkeypatch, qapp):
     amap = Audio.AudioMap("x")
-    amap.map = {200: {"min": 150, "path": "example-local-path"}}
+    amap.map = {200: {"min": 150, "path": "C:\\fake.ogg"}}
     called = {}
 
     def fake_shell_execute(_0, _1, exe, params, _2, _3):

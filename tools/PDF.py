@@ -891,19 +891,3 @@ class PDF_Exporter(QThread):
         doc = QTextDocument()
         doc.setHtml(html_text)
         return len(doc.toPlainText().strip()) > 0
-
-
-if __name__ == "__main__":
-    import sys
-    from PyQt6.QtWidgets import QApplication
-
-    def except_hook(cls, exception, traceback):
-        sys.__excepthook__(cls, exception, traceback)
-
-    sys.excepthook = except_hook
-    app = QApplication(sys.argv)
-    editor = Viewer()
-    editor.show()
-    editor.load_doc(r"example-local-path")
-    editor.load_page(editor.current_page)
-    app.exec()

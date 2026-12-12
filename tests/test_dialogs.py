@@ -173,15 +173,32 @@ class _StubGlobal:
         self.emoji_weight = 1
         self.toolbar_size = 35
         self.text_toolbar_size = 20
-        self.audio_record_path = "example-local-path"
+        self.audio_record_path = "C:/tmp"
         self.audio_input_device = "default"
         self.audio_sample_rate = 16000
         self.auto_load = False
         self.minimum_word_length = 2
         self.check_grammar = False
         self.check_fast_typing = False
+        self.grammar_provider = "languagetool"
+        self.grammar_autostart = True
+        self.grammar_server_host = "127.0.0.1"
+        self.grammar_server_port = 8081
+        self.languagetool_home = "C:/tmp/LanguageTool"
+        self.grammar_http_timeout = 2.5
+        self.grammar_ignored_rules = ""
+        self.grammar_highlight_major = "#2F7BFF"
+        self.grammar_highlight_minor = "#26C281"
+        self.grammar_highlight_info = "#9AA0A6"
+        self.grammar_underline_weight = 2.0
+        self.grammar_min_block_len = 20
+        self.grammar_max_block_len = 4000
+        self.grammar_use_document_lang = True
+        self.grammar_doc_detect_delay_ms = 800
+        self.grammar_doc_detect_min_len = 200
+        self.grammar_doc_detect_max_len = 2000
         self.font_size = 14
-        self.default_path = "example-local-path"
+        self.default_path = "C:/tmp"
         self.verbose_level = logging.INFO
         self.tahsin = _StubTahsin()
         self.LEXICON = _StubLexicon()
@@ -651,6 +668,29 @@ def test_navigator_build_map(qapp, dialogs_module):
     dialog.buildMap()
 
     assert dialog.WL_title.text()
+
+
+@pytest.mark.parametrize(
+    ("pages", "expected_ranges"),
+    [
+        (["<p>  </p>"], []),
+        (["<h1>Introduction</h1>", "<h2>Glossary</h2>"], [(0, 1, "Introduction", "Glossary")]),
+    ],
+)
+def test_navigator_handles_blank_pages_and_modern_headings(
+    qapp, dialogs_module, monkeypatch, pages, expected_ranges
+):
+    dialogs, _ = dialogs_module
+    book = {index: types.SimpleNamespace(content=content) for index, content in enumerate(pages)}
+    monkeypatch.setattr(dialogs.S.LOCAL, "BOOK", book)
+    parent = QMainWindow()
+    dialog = dialogs.Navigator(parent)
+    ranges = []
+    monkeypatch.setattr(dialog, "addLine", lambda *args: ranges.append(args))
+
+    dialog.buildMap()
+
+    assert ranges == expected_ranges
 
 
 def test_exporter_export_and_post(qapp, dialogs_module, monkeypatch, tmp_path):

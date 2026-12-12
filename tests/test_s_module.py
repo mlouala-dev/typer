@@ -22,6 +22,8 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QThreadPool
 from PyQt6.QtWidgets import QApplication
 
+from tools.G import open_data
+
 
 @pytest.fixture(scope="session")
 def qapp():
@@ -36,11 +38,11 @@ def _build_quran_db(path: Path) -> None:
     """Create a minimal Quran database used by GlobalSettings.Quran."""
     conn = sqlite3.connect(path)
     cur = conn.cursor()
-    cur.execute("CREATE TABLE surats (Name TEXT, Arabic TEXT, Revelation INTEGER, Place INTEGER)")
+    cur.execute('CREATE TABLE surats ("Order" INTEGER, Name TEXT, Arabic TEXT, Revelation INTEGER, Place INTEGER, Verses INTEGER)')
     cur.execute("CREATE TABLE quran (surat INTEGER, ayat INTEGER, text TEXT)")
     cur.execute("CREATE TABLE pages (page INTEGER, surat INTEGER, verse INTEGER)")
 
-    cur.execute("INSERT INTO surats VALUES ('Al-Fatiha', '???????', 1, 1)")
+    cur.execute("INSERT INTO surats (Name, Arabic, Revelation, Place) VALUES ('Al-Fatiha', '???????', 1, 1)")
     cur.execute("INSERT INTO quran VALUES (1, 1, 'Ayat 1')")
     cur.execute("INSERT INTO quran VALUES (1, 2, 'Ayat 2')")
     cur.execute("INSERT INTO pages VALUES (1, 1, 2)")
@@ -66,6 +68,8 @@ def _build_corpus_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     cur = conn.cursor()
     cur.execute("CREATE TABLE morphs (name TEXT)")
+    cur.execute("CREATE TABLE dict (weight INTEGER)")
+    cur.execute("CREATE TABLE predikt (w TEXT)")
     cur.execute("INSERT INTO morphs VALUES ('noun')")
     conn.commit()
     conn.close()
@@ -119,6 +123,7 @@ def _make_stub_modules(base_dir: Path, quran_db: Path, lexicon_db: Path, corpus_
     def exception(exc):
         return None
 
+    g_mod.open_data = open_data
     g_mod.rsc_path = rsc_path
     g_mod.appdata_path = appdata_path
     g_mod.abs_path = abs_path
@@ -182,7 +187,7 @@ def _make_stub_modules(base_dir: Path, quran_db: Path, lexicon_db: Path, corpus_
     return tools_pkg, g_mod, t_mod, translit_mod
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def s_module(tmp_path_factory):
     """Import tools.S with stubbed dependencies and temp databases."""
     base_dir = tmp_path_factory.mktemp("s_module_data")
@@ -203,15 +208,16 @@ def s_module(tmp_path_factory):
         tools_dir,
     )
 
-    sys.modules["tools"] = tools_pkg
-    sys.modules["tools.G"] = g_mod
-    sys.modules["tools.T"] = t_mod
-    sys.modules["tools.translitteration"] = translit_mod
-
-    module = importlib.import_module("tools.S")
-    module = importlib.reload(module)
-
-    return module, g_mod, base_dir
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setitem(sys.modules, "tools", tools_pkg)
+        monkeypatch.setitem(sys.modules, "tools.G", g_mod)
+        monkeypatch.setitem(sys.modules, "tools.T", t_mod)
+        monkeypatch.setitem(sys.modules, "tools.translitteration", translit_mod)
+        monkeypatch.delitem(sys.modules, "tools.S", raising=False)
+        try:
+            yield importlib.import_module("tools.S"), g_mod, base_dir
+        finally:
+            sys.modules.pop("tools.S", None)
 
 
 def test_pool_tracks_jobs(qapp, s_module):

@@ -171,7 +171,8 @@ class HtmlModelItem(QStyledItemDelegate):
         bg = get_item_color(index.row(), option.state)
         td = QTextDocument()
         td.setDefaultFont(self.font)
-        td.setHtml(index.data())
+        td.setDefaultStyleSheet('body { color: #e6edf3; }')
+        td.setHtml(f'<body>{index.data() or ""}</body>')
 
         # drawing with QPainter
         painter.fillRect(option.rect, bg)

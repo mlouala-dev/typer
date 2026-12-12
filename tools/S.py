@@ -15,6 +15,7 @@ import os
 import re
 import math
 import logging
+from contextlib import closing
 from functools import partial
 from html.parser import HTMLParser
 import numpy as np
@@ -271,12 +272,20 @@ class GlobalSettings(_Settings):
             """
             Load the Quran DB and build surat/ayat/page mappings.
             """
-            self.db = sqlite3.connect(G.rsc_path('quran.db'))
-            self.cursor = self.db.cursor()
+            self.db = G.open_data(G.rsc_path('quran.db'), {
+                'surats': ('Order', 'Name', 'Arabic', 'Revelation', 'Place', 'Verses'),
+                'quran': ('Surat', 'Ayat', 'Text'),
+                'pages': ('page', 'surat', 'verse'),
+            })
+            self.available = self.db is not None
 
             self.ayats = []
             self.surats = {}
             self.pages = {}
+            if not self.available:
+                return
+
+            self.cursor = self.db.cursor()
 
             i = 1
             for name, arabic, revelation, place in self.cursor.execute(
@@ -398,7 +407,7 @@ class GlobalSettings(_Settings):
         """
         Lexicon search and HTML formatting for dictionary entries.
         """
-        match_parenthesis = re.compile('(\(.*?\))')
+        match_parenthesis = re.compile(r'(\(.*?\))')
         match_square_brackets = re.compile(r'(\[.*?])')
 
         class EntryContent:
@@ -530,11 +539,16 @@ class GlobalSettings(_Settings):
             """
             Open the lexicon DB and cache barewords/roots lists.
             """
-            self.db = sqlite3.connect(G.rsc_path(f'lexicon.db'))
-            self.cursor = self.db.cursor()
-
-            self.barewords = self.fetchall_results('SELECT bareword FROM entry')
-            self.roots = self.fetchall_results('SELECT DISTINCT root FROM entry')
+            self.db = G.open_data(G.rsc_path('lexicon.db'), {
+                'entry': ('nodeid', 'root', 'word', 'bareword', 'xml'),
+            })
+            self.available = self.db is not None
+            self.barewords = []
+            self.roots = []
+            if self.available:
+                self.cursor = self.db.cursor()
+                self.barewords = self.fetchall_results('SELECT bareword FROM entry')
+                self.roots = self.fetchall_results('SELECT DISTINCT root FROM entry')
 
         def fetchall_results(self, *args):
             """
@@ -848,6 +862,19 @@ class GlobalSettings(_Settings):
                 self.done(self.name)
 
         class Loader:
+            @staticmethod
+            def read_rows(semaphore, db_path, *queries):
+                semaphore.acquire()
+                try:
+                    connector = G.open_data(db_path, {})
+                    if connector is not None:
+                        with closing(connector):
+                            return [connector.execute(query).fetchall() for query in queries]
+                except sqlite3.Error:
+                    G.warning('Could not read the optional legacy corpus.')
+                finally:
+                    semaphore.release()
+
             class Words(QRunnable):
                 name = 'CorpusLoaderWords'
 
@@ -859,14 +886,15 @@ class GlobalSettings(_Settings):
                     super().__init__()
 
                 def run(self):
-                    self.semaphore.acquire()
-                    connector = sqlite3.connect(self.db_path)
-                    cursor = connector.cursor()
-
-                    data = cursor.execute(f'SELECT * FROM dict ORDER BY weight ASC').fetchall()
-                    predikt_data = cursor.execute(f'SELECT * FROM predikt WHERE w>{GlobalSettings.Corpus.level} ORDER BY w ASC').fetchall()
-                    connector.close()
-                    self.semaphore.release()
+                    rows = GlobalSettings.Corpus.Loader.read_rows(
+                        self.semaphore, self.db_path,
+                        'SELECT * FROM dict ORDER BY weight ASC',
+                        f'SELECT * FROM predikt WHERE w>{GlobalSettings.Corpus.level} ORDER BY w ASC',
+                    )
+                    if rows is None:
+                        self.done(self.name)
+                        return
+                    data, predikt_data = rows
 
                     words = {'': (0, 0, '', 0)}
                     lemmas = {}
@@ -929,13 +957,14 @@ class GlobalSettings(_Settings):
                     super().__init__()
 
                 def run(self):
-                    self.semaphore.acquire()
-                    connector = sqlite3.connect(self.db_path)
-                    cursor = connector.cursor()
-
-                    data = cursor.execute(f'SELECT * FROM predikt WHERE w>{GlobalSettings.Corpus.level} ORDER BY w ASC').fetchall()
-                    connector.close()
-                    self.semaphore.release()
+                    rows = GlobalSettings.Corpus.Loader.read_rows(
+                        self.semaphore, self.db_path,
+                        f'SELECT * FROM predikt WHERE w>{GlobalSettings.Corpus.level} ORDER BY w ASC',
+                    )
+                    if rows is None:
+                        self.done(self.name)
+                        return
+                    data, = rows
 
                     res = {}
 
@@ -1003,13 +1032,17 @@ class GlobalSettings(_Settings):
 
             self.unique_words = {}
 
-            con = sqlite3.connect(self.db_path)
-            cur = con.cursor()
-
-            self.morphs = [m[0] for m in cur.execute('SELECT name FROM morphs').fetchall()]
+            con = G.open_data(self.db_path, {
+                'morphs': ('name',),
+                'dict': ('weight',),
+                'predikt': ('w',),
+            })
+            self.available = con is not None
+            self.morphs = []
+            if self.available:
+                self.morphs = [name for (name,) in con.execute('SELECT name FROM morphs')]
+                con.close()
             self.size = len(self.morphs)
-
-            con.close()
 
             # self.grammar = np.zeros(shape=(self.size, self.size, self.size, self.size), dtype=np.int32)
             self.grammar = None
@@ -1069,6 +1102,8 @@ class GlobalSettings(_Settings):
             self.predikt_loaded = True
 
         def init(self):
+            if not self.available:
+                return
             semaphore = QSemaphore(1)
 
             POOL.start(
@@ -1310,10 +1345,25 @@ class GlobalSettings(_Settings):
         'arabic_font_family': 'Arial',
         'latin_font_family': 'Arial',
         'font_size': 14,
-        'emoji_size': 0.85,
-        'emoji_weight': 50,
-        'check_grammar': True,
+        'check_grammar': False,
         'check_fast_typing': True,
+        'grammar_provider': 'languagetool',
+        'grammar_autostart': True,
+        'grammar_server_host': '127.0.0.1',
+        'grammar_server_port': 8081,
+        'grammar_http_timeout': 2.5,
+        'grammar_ignored_rules': '',
+        'grammar_highlight_major': '#2F7BFF',
+        'grammar_highlight_minor': '#26C281',
+        'grammar_highlight_info': '#9AA0A6',
+        'grammar_underline_weight': 2.0,
+        'grammar_min_block_len': 20,
+        'grammar_max_block_len': 4000,
+        'grammar_use_document_lang': True,
+        'grammar_doc_detect_delay_ms': 800,
+        'grammar_doc_detect_min_len': 200,
+        'grammar_doc_detect_max_len': 2000,
+        'languagetool_home': G.abs_path('tools/LanguageTool'),
         'shortcuts': json.loads(json.dumps(G.SHORTCUT_DEFAULTS)),
         'special_styles': [],
         'tahsin': {
@@ -1350,8 +1400,6 @@ class GlobalSettings(_Settings):
             'arabic_font_family',
             'latin_font_family',
             'font_size',
-            'emoji_size',
-            'emoji_weight',
         )),
         ('files', (
             'last_file',
@@ -1368,6 +1416,25 @@ class GlobalSettings(_Settings):
             'minimum_word_length',
             'check_grammar',
             'check_fast_typing',
+        )),
+        ('grammar', (
+            'grammar_provider',
+            'grammar_autostart',
+            'grammar_server_host',
+            'grammar_server_port',
+            'grammar_http_timeout',
+            'grammar_ignored_rules',
+            'grammar_highlight_major',
+            'grammar_highlight_minor',
+            'grammar_highlight_info',
+            'grammar_underline_weight',
+            'grammar_min_block_len',
+            'grammar_max_block_len',
+            'grammar_use_document_lang',
+            'grammar_doc_detect_delay_ms',
+            'grammar_doc_detect_min_len',
+            'grammar_doc_detect_max_len',
+            'languagetool_home',
         )),
     ]
 
@@ -1799,9 +1866,25 @@ class GlobalSettings(_Settings):
         self.arabic_font_family = self.defaults['arabic_font_family']
         self.latin_font_family = self.defaults['latin_font_family']
         self.font_size = self.defaults['font_size']
-
         self.check_grammar = self.defaults['check_grammar']
         self.check_fast_typing = self.defaults['check_fast_typing']
+        self.grammar_provider = self.defaults['grammar_provider']
+        self.grammar_autostart = self.defaults['grammar_autostart']
+        self.grammar_server_host = self.defaults['grammar_server_host']
+        self.grammar_server_port = self.defaults['grammar_server_port']
+        self.grammar_http_timeout = self.defaults['grammar_http_timeout']
+        self.grammar_ignored_rules = self.defaults['grammar_ignored_rules']
+        self.grammar_highlight_major = self.defaults['grammar_highlight_major']
+        self.grammar_highlight_minor = self.defaults['grammar_highlight_minor']
+        self.grammar_highlight_info = self.defaults['grammar_highlight_info']
+        self.grammar_underline_weight = self.defaults['grammar_underline_weight']
+        self.grammar_min_block_len = self.defaults['grammar_min_block_len']
+        self.grammar_max_block_len = self.defaults['grammar_max_block_len']
+        self.grammar_use_document_lang = self.defaults['grammar_use_document_lang']
+        self.grammar_doc_detect_delay_ms = self.defaults['grammar_doc_detect_delay_ms']
+        self.grammar_doc_detect_min_len = self.defaults['grammar_doc_detect_min_len']
+        self.grammar_doc_detect_max_len = self.defaults['grammar_doc_detect_max_len']
+        self.languagetool_home = self.defaults['languagetool_home']
         self.shortcuts = json.loads(json.dumps(self.defaults['shortcuts']))
         self.special_styles = json.loads(json.dumps(self.defaults['special_styles']))
 
@@ -1897,14 +1980,26 @@ class GlobalSettings(_Settings):
         self.font_size = int(settings['font_size'])
         G.__font_size__ = self.font_size
 
-        self.emoji_size = float(settings.get('emoji_size', self.defaults['emoji_size']))
-        self.emoji_weight = int(settings.get('emoji_weight', self.defaults['emoji_weight']))
-        G.__emoji_scale__ = self.emoji_size
-        G.__emoji_weight__ = self.emoji_weight
-
         self.CORPUS.init()
         self.check_grammar = bool(settings['check_grammar'])
         self.check_fast_typing = bool(settings['check_fast_typing'])
+        self.grammar_provider = settings.get('grammar_provider', self.defaults['grammar_provider'])
+        self.grammar_autostart = bool(settings.get('grammar_autostart', self.defaults['grammar_autostart']))
+        self.grammar_server_host = str(settings.get('grammar_server_host', self.defaults['grammar_server_host']))
+        self.grammar_server_port = int(settings.get('grammar_server_port', self.defaults['grammar_server_port']))
+        self.grammar_http_timeout = float(settings.get('grammar_http_timeout', self.defaults['grammar_http_timeout']))
+        self.grammar_ignored_rules = settings.get('grammar_ignored_rules', self.defaults['grammar_ignored_rules'])
+        self.grammar_highlight_major = settings.get('grammar_highlight_major', self.defaults['grammar_highlight_major'])
+        self.grammar_highlight_minor = settings.get('grammar_highlight_minor', self.defaults['grammar_highlight_minor'])
+        self.grammar_highlight_info = settings.get('grammar_highlight_info', self.defaults['grammar_highlight_info'])
+        self.grammar_underline_weight = float(settings.get('grammar_underline_weight', self.defaults['grammar_underline_weight']))
+        self.grammar_min_block_len = int(settings.get('grammar_min_block_len', self.defaults['grammar_min_block_len']))
+        self.grammar_max_block_len = int(settings.get('grammar_max_block_len', self.defaults['grammar_max_block_len']))
+        self.grammar_use_document_lang = bool(settings.get('grammar_use_document_lang', self.defaults['grammar_use_document_lang']))
+        self.grammar_doc_detect_delay_ms = int(settings.get('grammar_doc_detect_delay_ms', self.defaults['grammar_doc_detect_delay_ms']))
+        self.grammar_doc_detect_min_len = int(settings.get('grammar_doc_detect_min_len', self.defaults['grammar_doc_detect_min_len']))
+        self.grammar_doc_detect_max_len = int(settings.get('grammar_doc_detect_max_len', self.defaults['grammar_doc_detect_max_len']))
+        self.languagetool_home = settings.get('languagetool_home', self.defaults['languagetool_home'])
         self.shortcuts = settings.get('shortcuts', json.loads(json.dumps(self.defaults['shortcuts'])))
         G.apply_shortcut_overrides(self.shortcuts)
         self.special_styles = settings.get('special_styles', json.loads(json.dumps(self.defaults['special_styles'])))
@@ -1931,7 +2026,7 @@ class LocalSettings(_Settings):
     Handles book pages, topics, PDF metadata, and visual state for a project file.
     """
     defaults = {
-        'version': G.__ver__,
+        'version': 0.0,
         'pdf_name': '',
         'pdf_data': b'',
         'position': 0,
@@ -2700,7 +2795,7 @@ class LocalSettings(_Settings):
         self._page = settings['page']
         self.pdf_name = settings['pdf_name']
         self.connected = bool(settings['connected'])
-        self.version = settings.get('version', '')
+        self.version = settings.get('version', 0.0)
 
         if len(settings['pdf_data']):
             self.step.emit(80, f'Unpacking PDF...')

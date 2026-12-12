@@ -70,8 +70,6 @@ strings:
   settings.minimum_word_length: "Minimum suggestion word's length"
   settings.arabic_font_family: 'Arabic Font'
   settings.latin_font_family: 'Latin Font'
-  settings.emoji_size: 'Emoji Size'
-  settings.emoji_weight: 'Emoji Weight'
   settings.toolbar_size: 'Main toolbar size'
   settings.text_toolbar_size: 'Text toolbar size'
   settings.audio_record_path: 'Audio Record Path'
@@ -84,6 +82,25 @@ strings:
   settings.verbose_level: 'Verbose Level'
   settings.check_grammar: 'Enable Grammar Checking'
   settings.check_fast_typing: 'Enable Fast Typing Checking'
+  settings.group_grammar: 'Grammar Settings'
+  settings.grammar_provider: 'Grammar Provider'
+  settings.grammar_provider.languagetool: 'LanguageTool'
+  settings.grammar_autostart: 'Auto-start LanguageTool server'
+  settings.grammar_server_host: 'LanguageTool host'
+  settings.grammar_server_port: 'LanguageTool port'
+  settings.grammar_http_timeout: 'Grammar HTTP timeout (seconds)'
+  settings.grammar_ignored_rules: 'Ignored rule IDs (comma-separated)'
+  settings.grammar_highlight_major: 'Major highlight color'
+  settings.grammar_highlight_minor: 'Minor highlight color'
+  settings.grammar_highlight_info: 'Info highlight color'
+  settings.grammar_underline_weight: 'Underline weight'
+  settings.grammar_min_block_len: 'Minimum block length'
+  settings.grammar_max_block_len: 'Maximum block length'
+  settings.grammar_use_document_lang: 'Use document language'
+  settings.grammar_doc_detect_delay_ms: 'Document language detect delay (ms)'
+  settings.grammar_doc_detect_min_len: 'Doc detect min length'
+  settings.grammar_doc_detect_max_len: 'Doc detect max length'
+  settings.languagetool_home: 'LanguageTool directory'
   settings.group_global: 'Global Settings'
   settings.group_local: 'Local Settings'
   settings.group_shortcuts: 'Shortcuts'
@@ -179,6 +196,8 @@ strings:
   typer.dialog.typer_files_filter: 'Typer Files (*.{ext});;All files (*.*)'
   typer.error.device_not_found_title: 'Device not found'
   typer.error.device_not_found_body: "<b>Audio input device '{device}' not found</b>, settings reverted to default : '{fallback}'"
+  typer.error.dataset_unavailable: "Add a compatible {name} database to the rsc folder and restart Typer to use this tool."
+  typer.error.gemini_key_missing: "Set GEMINI_API in the environment that launches Typer to use Gemini."
   typer.error.cant_open_reference_title: "Typer - Can't open reference"
   typer.error.cant_open_reference_body: "<b>Can't open reference</b><br><i>{error}</i>"
   typer.error.cant_override_title: "Typer - Can't override"
@@ -222,6 +241,7 @@ strings:
   dialogs.settings.sample_rate_title: 'Too big sample rate'
   dialogs.settings.sample_rate_body: '<b>Sample rate {sample_rate} for the device ''{device}'' too big</b>, reversing to 16k...'
   dialogs.settings.audio_record_path_title: 'Audio Record Path'
+  dialogs.settings.languagetool_home_title: 'LanguageTool Directory'
   dialogs.settings.special_styles_invalid_title: 'Invalid Special Styles'
   dialogs.settings.special_styles_invalid_body: 'Provide a valid JSON array of style objects.'
   dialogs.settings.special_styles_conflict_title: 'Shortcut Conflict'
@@ -234,6 +254,7 @@ strings:
   settings.verbose_level.info: 'info'
   settings.verbose_level.debug: 'debug'
   settings.verbose_level.silent: 'silent'
+  editor.context.ignore_grammar_rule: 'Ignore rule: {rule}'
   dialogs.navigator.page_range: '[{start} ... {end}]'
   dialogs.navigator.start: 'Start ({title})'
   dialogs.navigator.end: 'End ({title})'

@@ -70,6 +70,7 @@ class _StubG:
     __additional_fonts__ = ["StubFont"]
 
     audio_input_devices_names = ["default"]
+    audio_input_devices = {"default": {"sample": 48000}}
 
     class _MaxScreenSize:
         width = 1920
@@ -91,7 +92,7 @@ class _StubG:
         """Return a basic QFont instance."""
         return QFont()
 
-    def icon(self, _name):
+    def icon(self, _name, _action=""):
         """Return a placeholder icon."""
         return QIcon()
 
@@ -106,6 +107,9 @@ class _StubG:
 
     def rsc(self, name):
         """Return a fake resource path."""
+        return name
+
+    def rsc_path(self, name):
         return name
 
     def SQLConnection(self, _name):
@@ -468,6 +472,7 @@ class _StubTyper(QTextEdit):
         super().__init__(parent)
         self._book = book
         self.W_syntaxHighlighter = types.SimpleNamespace(rehighlight=lambda: None)
+        self.grammar_manager = types.SimpleNamespace(apply_settings=lambda: None)
 
     def initFormatting(self):
         return None
@@ -617,6 +622,7 @@ class _StubHadithSearch(QWidget):
     def __init__(self):
         super().__init__()
         self.search_field = QLineEdit()
+        self.available = True
 
     def searchResults(self):
         return None
@@ -780,6 +786,8 @@ class _StubGlobal(QObject):
         self.last_file = ""
         self.defaults = {"font_size": 12}
         self.AUDIOMAP = types.SimpleNamespace(run=lambda: None)
+        self.QURAN = types.SimpleNamespace(available=True)
+        self.LEXICON = types.SimpleNamespace(available=True)
 
     def loadSettings(self):
         self.loaded.emit()
@@ -914,6 +922,7 @@ class _StubAI(types.ModuleType):
     def __init__(self):
         super().__init__("tools.AI")
         self.GeminiGeneration = _StubGeminiGeneration
+        self.gemini_api_key = lambda: os.environ.get("GEMINI_API", "").strip()
 
 
 def _shortcut_names():
@@ -995,8 +1004,13 @@ def _install_typer_stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, "tools.styles", tools_mod.styles)
     monkeypatch.setitem(sys.modules, "tools.AI", tools_mod.AI)
 
-    monkeypatch.setitem(sys.modules, "UI.Editor", _StubEditor(tools_mod.S.LOCAL.BOOK))
-    monkeypatch.setitem(sys.modules, "UI.QuranWorker", _StubQuranWorker())
+    ui_pkg = importlib.import_module("UI")
+    editor_mod = _StubEditor(tools_mod.S.LOCAL.BOOK)
+    quran_mod = _StubQuranWorker()
+    monkeypatch.setitem(sys.modules, "UI.Editor", editor_mod)
+    monkeypatch.setitem(sys.modules, "UI.QuranWorker", quran_mod)
+    monkeypatch.setattr(ui_pkg, "Editor", editor_mod, raising=False)
+    monkeypatch.setattr(ui_pkg, "QuranWorker", quran_mod, raising=False)
     monkeypatch.setitem(sys.modules, "UI.HadithWorker", _StubHadithWorker())
     monkeypatch.setitem(sys.modules, "UI.Dialogs", _StubDialogs())
     monkeypatch.setitem(sys.modules, "UI.Components", _StubComponents())
@@ -1048,6 +1062,25 @@ def test_typerwin_init_and_ui_flows(qapp, typer_module, monkeypatch):
     # Exercise AI helper path without running real jobs.
     snippet = win._ai_snippet_from_html("<p>Hello world</p>")
     assert "Hello world" in snippet
+
+
+def test_missing_datasets_keep_editor_available(qapp, typer_module):
+    module, tools_mod = typer_module
+    tools_mod.S.GLOBAL.QURAN.available = False
+    tools_mod.S.GLOBAL.LEXICON.available = False
+    window = module.TyperWIN()
+    window.hadith_dialog.available = False
+
+    assert not window.quran_quote.inited
+    window.typer.setPlainText("Offline notes")
+    assert window.typer.toPlainText() == "Offline notes"
+    for action, dataset in (
+        (window.QuranDialog, "quran.db"),
+        (window.hadithDialog, "hadith.db"),
+        (window.lexiconDialog, "lexicon.db"),
+    ):
+        action()
+        assert dataset in window.statusBar().currentMessage()
 
 
 def test_project_and_settings_flow(qapp, typer_module, tmp_path, monkeypatch):
@@ -1116,6 +1149,7 @@ def test_ai_keypress_and_audio_toggle(qapp, typer_module, monkeypatch):
     win.typer.setPlainText("Hello world")
 
     # Trigger AI generation flow via Alt+F.
+    monkeypatch.setenv("GEMINI_API", "dummy")
     monkeypatch.setattr(QApplication, "keyboardModifiers", lambda: Qt.KeyboardModifier.AltModifier)
     event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier, "f")
     win.keyPressEvent(event)
@@ -1126,6 +1160,12 @@ def test_ai_keypress_and_audio_toggle(qapp, typer_module, monkeypatch):
     assert win.recording is True
     win.recordAudio()
     assert win.recording is False
+
+    text_after_recording = win.typer.toPlainText()
+    monkeypatch.setattr(tools_mod.G, "audio_input_devices", {})
+    win.recordAudio()
+    assert win.recording is False
+    assert win.typer.toPlainText() == text_after_recording
 
 
 def test_page_navigation_and_close_cleanup(qapp, typer_module, tmp_path, monkeypatch):

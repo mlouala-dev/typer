@@ -70,8 +70,6 @@ strings:
   settings.minimum_word_length: "تجویز کی کم از کم لمبائی"
   settings.arabic_font_family: "عربی فونٹ"
   settings.latin_font_family: "لاطینی فونٹ"
-  settings.emoji_size: "ایموجی سائز"
-  settings.emoji_weight: "ایموجی وزن"
   settings.toolbar_size: "مرکزی ٹول بار کا سائز"
   settings.text_toolbar_size: "ٹیکسٹ ٹول بار کا سائز"
   settings.audio_record_path: "آڈیو ریکارڈ راستہ"
@@ -84,9 +82,29 @@ strings:
   settings.verbose_level: "تفصیلی سطح"
   settings.check_grammar: "گرامر چیکنگ فعال کریں"
   settings.check_fast_typing: "تیز ٹائپنگ چیک فعال کریں"
+  settings.group_grammar: 'Grammar Settings'
+  settings.grammar_provider: 'Grammar Provider'
+  settings.grammar_provider.languagetool: 'LanguageTool'
+  settings.grammar_autostart: 'Auto-start LanguageTool server'
+  settings.grammar_server_host: 'LanguageTool host'
+  settings.grammar_server_port: 'LanguageTool port'
+  settings.grammar_http_timeout: 'Grammar HTTP timeout (seconds)'
+  settings.grammar_ignored_rules: 'Ignored rule IDs (comma-separated)'
+  settings.grammar_highlight_major: 'Major highlight color'
+  settings.grammar_highlight_minor: 'Minor highlight color'
+  settings.grammar_highlight_info: 'Info highlight color'
+  settings.grammar_underline_weight: 'Underline weight'
+  settings.grammar_min_block_len: 'Minimum block length'
+  settings.grammar_max_block_len: 'Maximum block length'
+  settings.grammar_use_document_lang: 'Use document language'
+  settings.grammar_doc_detect_delay_ms: 'Document language detect delay (ms)'
+  settings.grammar_doc_detect_min_len: 'Doc detect min length'
+  settings.grammar_doc_detect_max_len: 'Doc detect max length'
+  settings.languagetool_home: 'LanguageTool directory'
   settings.group_global: "عالمی ترتیبات"
   settings.group_local: "مقامی ترتیبات"
   settings.group_shortcuts: "شارٹ کٹس"
+  settings.group_special_styles: "Special styles"
   settings.group_tahsin: "تحسین کی ترتیبات"
   settings.tahsin_general: "عمومی"
   settings.tahsin_llm: "LLM"
@@ -105,6 +123,26 @@ strings:
   settings.audio_map: "آڈیو نقشہ دکھائیں"
   settings.viewer_external: "بیرونی PDF ویوئر فریم"
   settings.viewer_invert: "PDF ویوئر کے رنگ الٹیں"
+  settings.special_styles_help: "Configure custom style shortcuts with a name, shortcut, and parameters."
+  settings.special_styles_placeholder: "[{\"shortcut\":\"Ctrl+B\",\"action\":\"style\",\"toggle\":\"bold\"}]"
+  settings.special_styles_apply: "Apply"
+  settings.special_styles_add: "شامل کریں"
+  settings.special_styles_name: "نام"
+  settings.special_styles_shortcut: "شارٹ کٹ"
+  settings.special_styles_action: "عمل"
+  settings.special_styles_toggle: "اسٹائل"
+  settings.special_styles_color: "رنگ"
+  settings.special_styles_html: "HTML"
+  settings.special_styles_smart_space: "سمارٹ اسپیس"
+  settings.special_styles_remove: "حذف کریں"
+  settings.special_styles_action_style: "اسٹائل"
+  settings.special_styles_action_insert_html: "HTML شامل کریں"
+  settings.special_styles_toggle_bold: "بولڈ"
+  settings.special_styles_toggle_italic: "اٹالک"
+  settings.special_styles_toggle_underline: "انڈر لائن"
+  settings.special_styles_name_placeholder: "لیبل"
+  settings.special_styles_color_placeholder: "#RRGGBB"
+  settings.special_styles_html_placeholder: "<span>...</span>"
   typer.splash.loading_settings: "ترتیبات لوڈ ہو رہی ہیں..."
   typer.splash.loading_hadith_db: "حدیث ڈیٹا بیس لوڈ ہو رہا ہے..."
   typer.splash.loading_quran_quote: "QuranQuote لوڈ ہو رہا ہے..."
@@ -158,13 +196,14 @@ strings:
   typer.dialog.typer_files_filter: "Typer فائلیں (*.{ext});;تمام فائلیں (*.*)"
   typer.error.device_not_found_title: "ڈیوائس نہیں ملی"
   typer.error.device_not_found_body: "<b>آڈیو ان پٹ ڈیوائس '{device}' نہیں ملی</b>، ترتیبات ڈیفالٹ پر واپس کر دی گئی ہیں : '{fallback}'"
+  typer.error.dataset_unavailable: "اس ٹول کو استعمال کرنے کے لیے rsc فولڈر میں ایک موافق {name} ڈیٹابیس شامل کریں اور Typer دوبارہ شروع کریں۔"
+  typer.error.gemini_key_missing: "Gemini استعمال کرنے کے لیے Typer کے آغاز کی انوائرمنٹ میں GEMINI_API سیٹ کریں۔"
   typer.error.cant_open_reference_title: "Typer - حوالہ کھولنے میں ناکام"
   typer.error.cant_open_reference_body: "<b>حوالہ کھولنے میں ناکام</b><br><i>{error}</i>"
   typer.error.cant_override_title: "Typer - اوور رائٹ ممکن نہیں"
   typer.error.cant_override_body: "<b>فائل اوور رائٹ نہیں ہو سکتی</b> : \n{error}"
   typer.file.untitled: "بلا عنوان"
   typer.file.untitled_lower: "بلا_عنوان"
-
   dialogs.common.ok: "ٹھیک ہے"
   dialogs.common.cancel: "منسوخ کریں"
   dialogs.common.quit: "خروج"
@@ -202,12 +241,20 @@ strings:
   dialogs.settings.sample_rate_title: "سیمپل ریٹ بہت زیادہ ہے"
   dialogs.settings.sample_rate_body: "<b>ڈیوائس '{device}' کے لیے سیمپل ریٹ {sample_rate} بہت زیادہ ہے</b>، 16k پر واپس جا رہے ہیں..."
   dialogs.settings.audio_record_path_title: "آڈیو ریکارڈ پاتھ"
+  dialogs.settings.languagetool_home_title: 'LanguageTool Directory'
+  dialogs.settings.special_styles_invalid_title: "Invalid Special Styles"
+  dialogs.settings.special_styles_invalid_body: "Provide a valid JSON array of style objects."
+  dialogs.settings.special_styles_conflict_title: "Shortcut Conflict"
+  dialogs.settings.special_styles_conflict_body: "These shortcuts are already in use:\n{details}\n\nResolve the conflicts and try again."
+  dialogs.settings.special_styles_conflict_special: "used by another special style"
+  dialogs.settings.special_styles_conflict_app: "used by app shortcut"
   settings.verbose_level.critical: "اہم"
   settings.verbose_level.error: "خرابی"
   settings.verbose_level.warning: "انتباہ"
   settings.verbose_level.info: "معلومات"
   settings.verbose_level.debug: "ڈیبگ"
   settings.verbose_level.silent: "خاموش"
+  editor.context.ignore_grammar_rule: 'Ignore rule: {rule}'
   dialogs.navigator.page_range: "[{start} ... {end}]"
   dialogs.navigator.start: "آغاز ({title})"
   dialogs.navigator.end: "اختتام ({title})"
@@ -241,33 +288,6 @@ strings:
   dialogs.tahsin.offline: "آف لائن ہے، جب سرور ({host}:{port}) آن لائن ہو تو دوبارہ کوشش کریں"
   dialogs.tahsin.refresh: "تازہ کریں"
   dialogs.tahsin.show_conform: "مطابقتی متون دکھائیں"
-  settings.group_special_styles: "Special styles"
-  settings.special_styles_help: "Configure custom style shortcuts with a name, shortcut, and parameters."
-  settings.special_styles_placeholder: "[{\"shortcut\":\"Ctrl+B\",\"action\":\"style\",\"toggle\":\"bold\"}]"
-  settings.special_styles_apply: "Apply"
-  settings.special_styles_add: "شامل کریں"
-  settings.special_styles_name: "نام"
-  settings.special_styles_shortcut: "شارٹ کٹ"
-  settings.special_styles_action: "عمل"
-  settings.special_styles_toggle: "اسٹائل"
-  settings.special_styles_color: "رنگ"
-  settings.special_styles_html: "HTML"
-  settings.special_styles_smart_space: "سمارٹ اسپیس"
-  settings.special_styles_remove: "حذف کریں"
-  settings.special_styles_action_style: "اسٹائل"
-  settings.special_styles_action_insert_html: "HTML شامل کریں"
-  settings.special_styles_toggle_bold: "بولڈ"
-  settings.special_styles_toggle_italic: "اٹالک"
-  settings.special_styles_toggle_underline: "انڈر لائن"
-  settings.special_styles_name_placeholder: "لیبل"
-  settings.special_styles_color_placeholder: "#RRGGBB"
-  settings.special_styles_html_placeholder: "<span>...</span>"
-  dialogs.settings.special_styles_invalid_title: "Invalid Special Styles"
-  dialogs.settings.special_styles_invalid_body: "Provide a valid JSON array of style objects."
-  dialogs.settings.special_styles_conflict_title: "Shortcut Conflict"
-  dialogs.settings.special_styles_conflict_body: "These shortcuts are already in use:\n{details}\n\nResolve the conflicts and try again."
-  dialogs.settings.special_styles_conflict_special: "used by another special style"
-  dialogs.settings.special_styles_conflict_app: "used by app shortcut"
   editor.context.copy_menu: "کاپی..."
   editor.context.copy_plain: "سادہ متن کے طور پر\tCtrl+C"
   editor.context.copy_html: "Html کے طور پر\tCtrl+Shift+C"

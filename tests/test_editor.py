@@ -20,7 +20,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QMimeData
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QMimeData, QObject, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QContextMenuEvent,
@@ -39,6 +39,8 @@ from PyQt6.QtGui import (
 from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu, QTextEdit
 
+from tools.G import open_data
+
 
 @pytest.fixture(scope="session")
 def qapp():
@@ -53,10 +55,11 @@ def _build_lang_db(path):
     """Create a minimal language database used by synonym/conjugation features."""
     conn = sqlite3.connect(path)
     cur = conn.cursor()
+    cur.execute("CREATE TABLE ref (id INTEGER, field TEXT, value TEXT)")
     cur.execute("CREATE TABLE synonymes (entry TEXT, synonym TEXT)")
-    cur.execute("CREATE TABLE conjugaison (forme TEXT, source TEXT, mode INTEGER, temps INTEGER, id INTEGER)")
+    cur.execute("CREATE TABLE conjugaison (forme TEXT, source TEXT, head TEXT, mode INTEGER, temps INTEGER, id INTEGER)")
     cur.execute("INSERT INTO synonymes VALUES ('fast', 'quick')")
-    cur.execute("INSERT INTO conjugaison VALUES ('mange', 'manger', 0, 0, 1)")
+    cur.execute("INSERT INTO conjugaison VALUES ('mange', 'manger', 'manger', 0, 0, 1)")
     conn.commit()
     conn.close()
 
@@ -67,6 +70,8 @@ class _StubG:
     __font_size__ = 14
     __la_font__ = "Arial"
     __app__ = "Typer"
+
+    open_data = staticmethod(open_data)
 
     State_Default = 0
     State_Reference = 1
@@ -278,6 +283,41 @@ class _StubAudio:
         return _StubAudio._Runnable(callback, {0: 0})
 
 
+class _StubGrammarIssue:
+    def __init__(self, start=0, length=0, message="", replacements=None, rule_id="", severity=2, lang="en"):
+        self.start = start
+        self.length = length
+        self.message = message
+        self.replacements = replacements or []
+        self.rule_id = rule_id
+        self.severity = severity
+        self.lang = lang
+
+
+class _StubGrammarManager(QObject):
+    updated = pyqtSignal(int)
+
+    def __init__(self, *_args, **_kwargs):
+        super().__init__()
+
+    def on_document_edit(self):
+        return None
+
+    def apply_settings(self):
+        return None
+
+    def issues_for_block(self, *_args, **_kwargs):
+        return []
+
+    def issue_at(self, *_args, **_kwargs):
+        return None
+
+
+class _StubGrammarModule:
+    GrammarManager = _StubGrammarManager
+    GrammarIssue = _StubGrammarIssue
+
+
 class _StubPool:
     """Stub thread pool that executes runnables immediately."""
 
@@ -333,7 +373,7 @@ class _StubGlobal:
 
     check_fast_typing = False
     check_grammar = False
-    audio_record_path = "example-local-path"
+    audio_record_path = "C:/tmp"
     audio_record_epoch = 0
     font_size = 14
 
@@ -465,6 +505,7 @@ def _install_editor_stubs(monkeypatch, tmp_path):
     tools_mod.S = _StubS
     tools_mod.translitteration = _StubTranslitteration
     tools_mod.Audio = _StubAudio
+    tools_mod.Grammar = _StubGrammarModule()
 
     styles_mod = _StubStyles()
     dialogs_mod = _StubDialogs("UI.Dialogs")
@@ -483,6 +524,7 @@ def _install_editor_stubs(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "tools.G", tools_mod)
     monkeypatch.setitem(sys.modules, "tools.T", tools_mod)
     monkeypatch.setitem(sys.modules, "tools.S", tools_mod)
+    monkeypatch.setitem(sys.modules, "tools.Grammar", _StubGrammarModule())
     monkeypatch.setitem(sys.modules, "tools.translitteration", translit_mod)
     monkeypatch.setitem(sys.modules, "tools.Audio", audio_mod)
     monkeypatch.setitem(sys.modules, "tools.styles", styles_mod)
@@ -741,6 +783,38 @@ def test_highlighter_and_audio_map(qapp, editor_module):
 
     paint_event = QPaintEvent(audio_map.rect())
     audio_map.paintEvent(paint_event)
+
+
+def test_highlighter_uses_grammar_manager(qapp, editor_module):
+    """Grammar issues from the manager should produce highlight ranges."""
+    editor, _tools = editor_module
+
+    typer = editor.Typer(QMainWindow())
+    typer.setPlainText("This are wrong.")
+
+    called = {"count": 0}
+
+    class DummyIssue:
+        def __init__(self, start, length, severity):
+            self.start = start
+            self.length = length
+            self.severity = severity
+
+    class DummyGrammar:
+        def issues_for_block(self, *_args, **_kwargs):
+            called["count"] += 1
+            return [DummyIssue(0, 4, 3)]
+
+        def issue_at(self, *_args, **_kwargs):
+            return None
+
+    typer.grammar_manager = DummyGrammar()
+    typer.W_syntaxHighlighter.rehighlight()
+
+    block = typer.document().firstBlock()
+    formats = block.layout().formats()
+    assert any(fr.start == 0 and fr.length == 4 for fr in formats)
+    assert called["count"] >= 1
 
 
 def test_special_styles_and_insert_html(qapp, editor_module):
